@@ -270,13 +270,17 @@ def models():
 @click.argument('name')
 def persona(name):
     """Switch to a different persona."""
-    from .assistant import Jarvis, list_personas
+    from .assistant import list_personas, load_config, save_config
 
     available = list_personas()
     if name not in available:
         click.echo(f"Unknown persona: {name}")
         click.echo(f"Available: {', '.join(available)}")
         return
+
+    config = load_config()
+    config.setdefault("assistant", {})["persona"] = name
+    save_config(config)
 
     click.echo(f"Persona set to: {name}")
     click.echo("This will take effect in the next session.")

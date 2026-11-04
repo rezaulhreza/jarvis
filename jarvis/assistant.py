@@ -1113,6 +1113,19 @@ Describe your project's directory structure and key files:
         return ""
 
 
+def list_personas() -> list[str]:
+    """List available personas: the built-in default plus any custom ones."""
+    personas_dir = get_data_dir() / "config" / "personas"
+    personas = ["default"]
+
+    if personas_dir.exists():
+        for p_file in personas_dir.glob("*.md"):
+            if p_file.stem not in personas:
+                personas.append(p_file.stem)
+
+    return sorted(personas)
+
+
 def run_cli(reasoning_level: str = None):
     """Run interactive CLI.
 
