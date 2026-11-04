@@ -199,6 +199,7 @@ class Jarvis:
 
         # Load global config
         self.config = load_config()
+        self.current_persona = self.config.get("assistant", {}).get("persona", "default")
 
         # Load PROJECT context (from working directory, NOT jarvis dir)
         # intentionally quiet during startup
