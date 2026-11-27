@@ -1,0 +1,61 @@
+name: Desktop app
+
+# Builds the desktop app for macOS, Windows and Linux. The builds are not signed.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos
+          - os: windows-latest
+            name: windows
+          - os: ubuntu-latest
+            name: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build the web UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Qt libraries (Linux)
+        if: matrix.name == 'linux'
+        # The Qt window needs these from the system. With them present, PyInstaller puts them in the app.
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0
+      - name: Install
+        run: pip install -e ".[anthropic,connectors,desktop,pdf,search,dev]" pyinstaller pillow
+      - name: Test
+        run: pytest -q
+      - name: Package
+        run: pyinstaller packaging/jarvis.spec --noconfirm
+      - name: Archive (macOS)
+        if: matrix.name == 'macos'
+        run: ditto -c -k --keepParent dist/Jarvis.app Jarvis-macos.zip
+      - name: Archive (Windows)
+        if: matrix.name == 'windows'
+        run: Compress-Archive -Path dist/Jarvis -DestinationPath Jarvis-windows.zip
+      - name: Archive (Linux)
+        if: matrix.name == 'linux'
+        run: tar -czf Jarvis-linux.tar.gz -C dist Jarvis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-${{ matrix.name }}
+          path: |
+            Jarvis-macos.zip
+            Jarvis-windows.zip
+            Jarvis-linux.tar.gz
+          if-no-files-found: ignore
