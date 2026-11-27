@@ -1,0 +1,154 @@
+"""The desktop app: the web UI in a native window.
+
+The window uses the system web view (WebKit on macOS, WebView2 on Windows, GTK
+or Qt on Linux), so nothing is bundled and there is no browser tab. The server
+runs inside this process on a free local port and stops when the window closes.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+_WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+
+class WindowApi:
+    """What the page in the window can call, as ``window.pywebview.api.<name>()``.
+
+    pywebview exposes the public methods only, so the window itself stays out of reach.
+    """
+
+    def __init__(self, folder_dialog: int):
+        self._folder_dialog = folder_dialog
+        self._window: Any = None
+
+    def pick_folder(self) -> str | None:
+        """Open the system's own folder dialog. The chosen folder, or None when the user cancels."""
+        if self._window is None:
+            return None
+        chosen = self._window.create_file_dialog(self._folder_dialog)
+        if not chosen:
+            return None
+        return str(chosen if isinstance(chosen, str) else chosen[0])
+
+
+def _folder_dialog(webview: Any) -> int:
+    """The folder dialog type: ``FileDialog.FOLDER`` in pywebview 5 and later, ``FOLDER_DIALOG`` before."""
+    kind = getattr(webview, "FileDialog", None)
+    return int(kind.FOLDER) if kind is not None else int(webview.FOLDER_DIALOG)
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _adopt_shell_path() -> None:
+    """Give the app the PATH of the user's login shell.
+
+    A double-clicked app on macOS or Linux gets a bare PATH, so tools from Homebrew,
+    nvm and the like would be missing from the commands the agent runs.
+    """
+    if os.name != "posix":
+        return
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    try:
+        result = subprocess.run([shell, "-ilc", "printf %s \"$PATH\""], capture_output=True, text=True, timeout=5,
+                                stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return
+    path = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+    if result.returncode == 0 and "/" in path:
+        os.environ["PATH"] = path
+
+
+def _has_webview2() -> bool:
+    """True when the Edge WebView2 Runtime is installed. Microsoft documents these registry keys for the check."""
+    import winreg
+    keys = ((winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\{_WEBVIEW2}"),
+            (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\{_WEBVIEW2}"),
+            (winreg.HKEY_CURRENT_USER, rf"Software\{_WEBVIEW2}"))
+    for root, path in keys:
+        try:
+            with winreg.OpenKey(root, path) as key:
+                version = str(winreg.QueryValueEx(key, "pv")[0])
+        except OSError:
+            continue
+        if version and version != "0.0.0.0":
+            return True
+    return False
+
+
+def _web_view_help() -> str:
+    """What to install so that the window can open on this system."""
+    if sys.platform == "win32":
+        return ("The desktop window needs the Microsoft Edge WebView2 Runtime. Install it from "
+                "https://developer.microsoft.com/microsoft-edge/webview2/ and start Jarvis again. "
+                "`jarvis web` works without it.")
+    if sys.platform == "darwin":
+        return "Install pywebview again with `pip install --force-reinstall pywebview`."
+    return ("The desktop window needs a web view, and this system has none. Install one with "
+            "`pip install 'pywebview[qt]'` and start Jarvis again. `jarvis web` works without it.")
+
+
+def _web_view_problem() -> str | None:
+    """Why the window cannot open on this system, with the fix. None when nothing is missing."""
+    if sys.platform == "darwin":
+        return None  # WebKit is part of macOS, and pywebview installs its bindings
+    if sys.platform == "win32":
+        forced_qt = os.environ.get("PYWEBVIEW_GUI", "").lower() == "qt"
+        return None if forced_qt or _has_webview2() else _web_view_help()
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return "The desktop window needs a graphical session, and this one has no display. Use `jarvis web` or `jarvis`."
+    if any(importlib.util.find_spec(module) for module in ("gi", "qtpy")):
+        return None
+    return _web_view_help()
+
+
+def launch(port: int = 0, cwd: str | None = None) -> None:
+    try:
+        import webview
+    except ImportError as exc:
+        raise RuntimeError("The desktop window needs pywebview: pip install 'jarvis-ai-assistant[desktop]'") from exc
+    problem = _web_view_problem()
+    if problem:
+        raise RuntimeError(problem)
+    import uvicorn
+
+    from . import __version__
+    from .server.app import create_app, web_dist
+
+    if web_dist() is None:
+        raise RuntimeError("The web UI is not built. Run: cd web && npm install && npm run build")
+    _adopt_shell_path()
+    port = port or _free_port()
+    server = uvicorn.Server(uvicorn.Config(create_app(cwd=cwd), host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{port}"
+    for _ in range(100):  # wait for the server before the window asks for the page
+        try:  # a plain connection, because an HTTP request could go to a system proxy that cannot reach this machine
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        raise RuntimeError("The local server did not start.")
+    api = WindowApi(_folder_dialog(webview))
+    api._window = webview.create_window(f"Jarvis {__version__}", url, width=1240, height=820, min_size=(720, 520),
+                                        text_select=True, js_api=api)
+    try:
+        webview.start()
+    except webview.WebViewException as exc:  # the web view is there but pywebview could not load it
+        raise RuntimeError(f"The desktop window could not open: {exc}\n{_web_view_help()}") from exc
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
