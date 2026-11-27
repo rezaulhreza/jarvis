@@ -1,0 +1,191 @@
+// Shapes shared with the Python server (jarvis/server/app.py, jarvis/runtime/agent.py).
+
+export type Block =
+  | { type: 'text'; text: string }
+  | { type: 'thinking'; text: string }
+  | { type: 'image'; media_type: string; data: string; name?: string }
+  | { type: 'document'; name: string; text: string; kind?: string }
+  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown>; origin?: Origin; invalid?: string }
+  | { type: 'tool_result'; tool_use_id: string; output: string; is_error: boolean; origin?: Origin; meta?: ToolMeta; images?: ToolImage[] }
+  | { type: 'opaque' }
+
+export type Origin = 'client' | 'provider'
+
+/** A picture a tool returned: a screenshot, a page from the browser, an image file it read. Base64 data. */
+export interface ToolImage { media_type: string; data: string }
+
+export interface ToolMeta {
+  diff?: string
+  image_path?: string
+  exit_code?: number | null
+  duration_ms?: number
+  path?: string
+  url?: string
+  via?: string
+}
+
+export interface TurnError { kind: string; message: string; hint?: string; status?: number | null }
+export interface Usage { input: number; output: number; cache_read: number; cache_write: number; cost_usd: number }
+export interface Context { used?: number; window?: number | null }
+
+export interface StoredMessage {
+  id: number
+  role: 'user' | 'assistant'
+  content: Block[]
+  meta: { provider?: string; model?: string; usage?: Usage; stop?: string; error?: TurnError; origin?: MessageOrigin; checkpoint?: boolean }
+  created_at: number
+}
+
+export interface Session {
+  id: string
+  title: string
+  cwd: string | null
+  provider: string | null
+  model: string | null
+  created_at: number
+  updated_at: number
+  context: Context | null
+  compacted: boolean
+  busy: boolean
+  goal?: string | null
+  todos?: Todo[]
+  side_of?: string | null // on a side chat: the chat it was copied from
+  side?: string | null // on a chat: its one side chat
+}
+
+/** A folder opened as a project. New chats in it work in that folder. */
+export interface Project {
+  path: string
+  name: string
+  chats: number
+  last_used: number | null
+  exists: boolean
+  git_branch: string | null
+  instructions: string | null
+}
+
+export interface FolderList { path: string; parent: string | null; home: string; dirs: { name: string; path: string }[] }
+
+export interface Todo { content: string; status: 'pending' | 'in_progress' | 'done' }
+export interface Workflow { name: string; description: string; body: string }
+
+export interface ProviderRow {
+  id: string
+  label: string
+  kind: 'local' | 'subscription' | 'api' | 'agent' // agent: another agent app, connected over ACP
+  lean?: boolean // Claude and ChatGPT subscriptions: a small fixed tool set
+  custom: boolean
+  needs_key: boolean
+  key_env: string | null
+  key_source: string | null
+  base_url: string | null
+  model: string | null
+  ready: boolean
+  detail: string
+  hint: string
+}
+
+export interface ModelRow { id: string; label: string; context_window: number | null; max_output: number | null; efforts: string[]; default: boolean }
+
+export interface ChatSettings {
+  provider: string | null
+  model: string | null
+  effort: string | null
+  permission_mode: string
+  persona: string
+  fallbacks: string[]
+  fast: string | null
+  vision: string | null
+}
+
+export interface AppState {
+  version: string
+  cwd: string
+  chat: ChatSettings
+  providers: ProviderRow[]
+  personas: string[]
+  modes: string[]
+  efforts: string[]
+  capabilities: { stt: boolean; tts: boolean; image: boolean }
+  sections: {
+    voice: { stt?: string | null; tts?: string | null; voice?: string | null }
+    media: { image?: string | null }
+    knowledge: { embeddings?: string | null }
+    web: { searxng_url?: string | null; firecrawl_url?: string | null; firecrawl_api_key?: boolean }
+    computer?: { enabled?: boolean } // only when the server offers computer use
+  }
+}
+
+// --- what the transcript renders ---------------------------------------------
+
+export type ToolStatus = 'writing' | 'waiting' | 'running' | 'ok' | 'error'
+
+export interface ToolItem {
+  kind: 'tool'
+  id: string
+  name: string
+  origin: Origin
+  input: Record<string, unknown> | null
+  inputText: string
+  output: string
+  status: ToolStatus
+  meta: ToolMeta
+  images: ToolImage[]
+  approval?: { risk: string; always: string; decision?: string }
+}
+
+export type Item =
+  | { kind: 'text'; id: string; text: string }
+  | { kind: 'thinking'; id: string; text: string; done: boolean }
+  | ToolItem
+  | { kind: 'notice'; id: string; level: string; text: string }
+  | QuestionItem
+
+export interface QuestionItem {
+  kind: 'question'
+  id: string
+  question: string
+  options: string[]
+  multiple: boolean
+  answer: string | null
+  done: boolean
+}
+
+/** A message waiting above the composer: sent to steer the running turn, or queued for when it ends. */
+export interface QueueItem { id: number; content: Block[]; steering: boolean }
+
+/** Who wrote a user message: the user, or Jarvis itself when a goal is not met yet. */
+export type MessageOrigin = 'user' | 'goal'
+
+export interface UserEntry { role: 'user'; key: string; content: Block[]; origin?: MessageOrigin }
+
+export interface AssistantEntry {
+  role: 'assistant'
+  key: string
+  items: Item[]
+  status: 'running' | 'end' | 'cancelled' | 'error'
+  error?: TurnError | null
+  provider?: string | null
+  model?: string | null
+  usage?: Usage
+  messageId?: number // the stored assistant message, once the turn is saved
+  checkpoint?: boolean // the server can undo this turn's file changes
+}
+
+export type Entry = UserEntry | AssistantEntry
+
+export interface LimitWindow { name: string; used: number; resets_at: number | null }
+export interface Limits { provider: string; label?: string; plan?: string | null; at?: number; windows: LimitWindow[] }
+export interface UsageTotal {
+  provider: string; label: string; model: string; turns: number
+  input: number; output: number; cache_read: number; cache_write: number; cost_usd: number
+}
+
+/** The answer of POST /api/sessions/{id}/undo. */
+export interface UndoResult { restored: string[]; deleted: string[]; skipped: { path: string; reason: string }[]; message: string }
+
+export interface ServerEvent {
+  type: string
+  session_id?: string
+  [key: string]: unknown
+}
