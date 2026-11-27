@@ -1,0 +1,383 @@
+"""Claude subscription, through the Claude Agent SDK.
+
+The SDK drives Claude Code, which holds the claude.ai sign-in. Jarvis never sees
+a token. Claude Code runs its own tools (Read, Edit, Bash, WebSearch); every call
+that needs permission comes back to Jarvis through ``request.approve``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import os
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+from ..runtime.tools import child_env, find_program
+from . import types as ev
+from .base import Provider
+from .catalog import flag
+from .convert import images, transcript, user_text
+from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
+
+_TOOLS = ["Read", "Glob", "Grep", "Bash", "Edit", "Write", "WebSearch", "WebFetch", "Agent"]
+# Any tool not named here (Bash, a plugin's tool, a user's MCP server) is "exec": it asks in auto mode.
+_RISK = {"Read": "safe", "Glob": "safe", "Grep": "safe", "WebSearch": "safe", "WebFetch": "safe", "Agent": "safe",
+         "Task": "safe", "TodoWrite": "safe", "Skill": "safe", "ToolSearch": "safe", "LSP": "safe",
+         "TaskOutput": "safe", "BashOutput": "safe", "ListMcpResourcesTool": "safe", "ReadMcpResourceTool": "safe",
+         "Edit": "edit", "Write": "edit", "NotebookEdit": "edit"}
+# Jarvis asks its questions with its own ask_user tool, which every UI shows. Claude Code's own
+# question tool needs answers put into the permission reply, which Jarvis does not do.
+_FULL_DISALLOWED = ["AskUserQuestion"]
+_MODELS = (("opus", "Claude Opus"), ("fable", "Claude Fable"), ("sonnet", "Claude Sonnet"), ("haiku", "Claude Haiku"))
+_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+# A key in the environment would make Claude Code bill the API instead of the subscription.
+_SCRUB = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+MCP_SERVER = "jarvis"
+
+
+# Where Claude Code finds Git Bash on Windows: the user's setting, not a leak from an outer session.
+_KEEP = ("CLAUDE_CODE_GIT_BASH_PATH",)
+
+
+def _child_env() -> dict[str, str]:
+    scrub = {name: "" for name in _SCRUB if name in os.environ}
+    # Variables of an outer Claude Code session must not leak into this one.
+    scrub.update({name: "" for name in os.environ if name.startswith("CLAUDE_CODE_") and name not in _KEEP})
+    # A packaged Linux app: Claude Code and the commands it runs get the user's library path, not the app's.
+    library_path = child_env().get("LD_LIBRARY_PATH", "")
+    if library_path != os.environ.get("LD_LIBRARY_PATH", ""):
+        scrub["LD_LIBRARY_PATH"] = library_path
+    return scrub
+
+
+def _cli_path() -> str | None:
+    """The user's own Claude Code when present, else the copy bundled with the SDK.
+
+    A desktop app does not get the shell's PATH, so the usual install folders are checked too.
+    On Windows only a native claude.exe counts: the SDK refuses to run npm's claude.cmd shim.
+    """
+    # The native installer puts claude.exe in %USERPROFILE%\.local\bin, which expanduser gives for "~".
+    folders = ("~/.local/bin",) if os.name == "nt" else ("~/.local/bin", "~/.claude/local", "/opt/homebrew/bin", "/usr/local/bin")
+    found = find_program("claude", folders, (".exe",))
+    if found:
+        return found
+    try:
+        package = importlib.util.find_spec("claude_agent_sdk")
+    except (ImportError, ValueError):
+        return None
+    if package is None or not package.origin:
+        return None
+    bundled = os.path.join(os.path.dirname(package.origin), "_bundled", "claude.exe" if os.name == "nt" else "claude")
+    return bundled if os.path.isfile(bundled) else None
+
+
+class ClaudeCodeProvider(Provider):
+    runs_tools = True
+
+    def __init__(self, spec, config=None):
+        super().__init__(spec, config)
+        self._status: tuple[float, Status] | None = None
+
+    async def status(self) -> Status:
+        if self._status and time.monotonic() - self._status[0] < 30:
+            return self._status[1]
+        result = await self._check()
+        self._status = (time.monotonic(), result)
+        return result
+
+    async def _check(self) -> Status:
+        try:
+            import claude_agent_sdk  # noqa: F401
+        except ImportError:
+            return Status(False, "Package not installed", "pip install 'jarvis-ai-assistant[claude]'")
+        cli = _cli_path()
+        if cli is None:
+            return Status(False, "Claude Code not found", "Install it from claude.com/code")
+        try:
+            process = await asyncio.create_subprocess_exec(
+                cli, "auth", "status", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                env={**os.environ, **_child_env()})
+            output, _ = await asyncio.wait_for(process.communicate(), 15)
+            info = json.loads(output.decode() or "{}")
+        except (OSError, asyncio.TimeoutError, ValueError):
+            return Status(False, "Could not check the sign-in", "Run: jarvis login claude")
+        if not info.get("loggedIn"):
+            return Status(False, "Not signed in", "Run: jarvis login claude")
+        return Status(True, "Signed in")
+
+    async def list_models(self) -> list[ModelInfo]:
+        default = self.config.get("model") or self.spec.default_model
+        return [ModelInfo(model, label, context_window=1_000_000, efforts=_EFFORTS, default=model == default)
+                for model, label in _MODELS]
+
+    async def stream(self, request: Request) -> AsyncIterator[Event]:
+        try:
+            from claude_agent_sdk import (
+                AssistantMessage,
+                ClaudeAgentOptions,
+                ClaudeSDKClient,
+                ClaudeSDKError,
+                CLIConnectionError,
+                CLINotFoundError,
+                PermissionResultAllow,
+                PermissionResultDeny,
+                ProcessError,
+                RateLimitEvent,
+                ResultMessage,
+                StreamEvent,
+                SystemMessage,
+                TextBlock,
+                ThinkingBlock,
+                ToolResultBlock,
+                ToolUseBlock,
+                UserMessage,
+            )
+        except ImportError as exc:
+            raise ProviderError("not_installed", "The Claude subscription needs an extra package.",
+                                "pip install 'jarvis-ai-assistant[claude]'") from exc
+
+        async def can_use(name: str, arguments: dict[str, Any], context: Any):
+            if request.approve is None:
+                return PermissionResultDeny(message="No one is here to approve this.")
+            risk = hosted_risk.get(name) or _RISK.get(name, "exec")
+            call = Approval(context.tool_use_id or f"claude_{name}", _display_name(name), arguments, risk)
+            if await request.approve(call):
+                return PermissionResultAllow()
+            return PermissionResultDeny(message="The user declined this tool call.")
+
+        hosted_risk = {f"mcp__{MCP_SERVER}__{tool.name}": tool.risk for tool in request.extra_tools}
+        mcp_servers: dict[str, Any] = {}
+        if request.extra_tools:
+            mcp_servers[MCP_SERVER] = _host_tools(request.extra_tools, request.cwd)
+
+        session_id = request.state.get("session_id")
+        seen = int(request.state.get("seen", 0)) if session_id else 0
+        options = ClaudeAgentOptions(**option_fields(request, flag(self.config.get("lean")), mcp_servers),
+                                     cli_path=_cli_path(), can_use_tool=can_use, env=_child_env())
+
+        prompt = _prompt(request, seen)
+        streamed_tools: set[str] = set()
+        open_tools: dict[int, str] = {}  # block index -> tool id, for the message being streamed
+        finished = False
+        client = ClaudeSDKClient(options)
+        try:
+            await client.connect()
+            await client.query(_as_stream(prompt))
+            async for message in client.receive_response():
+                if isinstance(message, StreamEvent):
+                    if message.parent_tool_use_id:
+                        continue  # a subagent's stream; its result arrives as a tool result
+                    for event in _partial(message.event, streamed_tools, open_tools):
+                        yield event
+                elif isinstance(message, AssistantMessage):
+                    if message.parent_tool_use_id:
+                        continue
+                    if message.error:
+                        raise _assistant_error(str(message.error))
+                    for item in message.content:
+                        if isinstance(item, TextBlock):
+                            yield ev.block({"type": "text", "text": item.text})
+                        elif isinstance(item, ThinkingBlock):
+                            yield ev.block({"type": "thinking", "text": item.thinking})
+                        elif isinstance(item, ToolUseBlock):
+                            if item.id not in streamed_tools:
+                                yield ev.tool_start(item.id, _display_name(item.name), "provider")
+                            yield ev.tool_call(item.id, _display_name(item.name), item.input or {}, origin="provider")
+                    used = message.usage or {}
+                    if used:
+                        yield ev.usage(used.get("input_tokens", 0), used.get("output_tokens", 0),
+                                       cache_read=used.get("cache_read_input_tokens", 0),
+                                       cache_write=used.get("cache_creation_input_tokens", 0),
+                                       context_window=1_000_000)
+                elif isinstance(message, UserMessage):
+                    if message.parent_tool_use_id or not isinstance(message.content, list):
+                        continue
+                    for item in message.content:
+                        if isinstance(item, ToolResultBlock):
+                            yield ev.tool_result(item.tool_use_id, _result_text(item.content),
+                                                 bool(item.is_error), origin="provider")
+                elif isinstance(message, SystemMessage):
+                    if message.subtype == "init" and message.data.get("session_id"):
+                        # Saved at once, so a stopped turn can still be resumed.
+                        yield ev.state({"session_id": message.data["session_id"], "seen": len(request.messages)})
+                elif isinstance(message, RateLimitEvent):
+                    info = message.rate_limit_info
+                    windows = _limit_windows(getattr(info, "raw", None) or {})
+                    if windows:
+                        yield ev.limits(windows)
+                    if info.status == "allowed_warning":
+                        yield ev.notice("The Claude subscription is close to its usage limit.", "warning")
+                elif isinstance(message, ResultMessage):
+                    finished = True
+                    yield ev.state({"session_id": message.session_id, "seen": len(request.messages) + 1})
+                    if message.is_error:
+                        raise _result_error(message)
+                    yield ev.stop("refusal" if message.stop_reason == "refusal" else "end")
+        except CLINotFoundError as exc:
+            raise ProviderError("not_installed", "Claude Code was not found.", "Install it from claude.com/code") from exc
+        except (CLIConnectionError, ProcessError) as exc:
+            raise ProviderError("network", f"Claude Code stopped: {exc}", "Run: jarvis login claude") from exc
+        except ClaudeSDKError as exc:
+            raise ProviderError("unknown", f"Claude Code: {exc}") from exc
+        finally:
+            if not finished:
+                try:
+                    await asyncio.shield(asyncio.wait_for(client.interrupt(), 3))
+                except (Exception, asyncio.CancelledError):  # best effort: the process may be gone
+                    pass
+            try:
+                await asyncio.shield(client.disconnect())
+            except (Exception, asyncio.CancelledError):
+                pass
+
+
+def option_fields(request: Request, lean: bool, mcp_servers: dict[str, Any]) -> dict[str, Any]:
+    """The ``ClaudeAgentOptions`` fields of a turn, without the callbacks and the process settings.
+
+    Full (the default): Claude Code's own tools, system prompt, settings, plugins, skills and MCP
+    servers, with Jarvis's prompt appended. Lean: a fixed tool list, Jarvis's prompt only and no
+    user configuration. Jarvis's hosted tools (``mcp_servers``) are there in both modes.
+    """
+    fields: dict[str, Any] = {
+        "model": request.model,
+        "cwd": request.cwd or None,
+        "mcp_servers": mcp_servers,
+        "permission_mode": "default",  # every call that is not allowed already comes to can_use_tool
+        "include_partial_messages": True,
+        "resume": request.state.get("session_id"),
+        "effort": request.effort,
+    }
+    if lean:
+        hosted = [f"mcp__{MCP_SERVER}__{tool.name}" for tool in request.extra_tools]
+        fields.update(system_prompt=request.system or None,
+                      setting_sources=[],  # no user hooks, plugins or CLAUDE.md: Jarvis sets the context
+                      strict_mcp_config=True, tools=_TOOLS + hosted)
+        return fields
+    prompt: dict[str, Any] = {"type": "preset", "preset": "claude_code"}
+    if request.system:
+        prompt["append"] = request.system
+    # tools=None leaves Claude Code's default tool set. The user's settings files can hold
+    # permission rules: an "allow" rule there approves a call before Jarvis is asked.
+    fields.update(system_prompt=prompt, setting_sources=["user", "project", "local"], tools=None,
+                  disallowed_tools=list(_FULL_DISALLOWED))
+    return fields
+
+
+def _limit_windows(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    names ={"five_hour": "5 hours", "seven_day": "7 days", "seven_day_opus": "7 days, Opus"}
+    windows = []
+    for key, window in (raw.get("unifiedWindows") or {}).items():
+        if isinstance(window, dict) and isinstance(window.get("utilization"), (int, float)):
+            windows.append({"name": names.get(key, key.replace("_", " ")), "used": float(window["utilization"]),
+                            "resets_at": window.get("resetsAt")})
+    return windows
+
+
+def _display_name(name: str) -> str:
+    prefix = f"mcp__{MCP_SERVER}__"
+    return name[len(prefix):] if name.startswith(prefix) else name
+
+
+def _partial(event: dict[str, Any], streamed_tools: set[str], open_tools: dict[int, str]) -> list[Event]:
+    kind = event.get("type")
+    index = event.get("index", 0)
+    if kind == "message_start":
+        open_tools.clear()
+    elif kind == "content_block_start":
+        started = event.get("content_block") or {}
+        if started.get("type") in ("tool_use", "server_tool_use") and started.get("id"):
+            streamed_tools.add(started["id"])
+            open_tools[index] = started["id"]
+            return [ev.tool_start(started["id"], _display_name(started.get("name", "")), "provider")]
+    elif kind == "content_block_delta":
+        delta = event.get("delta") or {}
+        if delta.get("type") == "text_delta" and delta.get("text"):
+            return [ev.text_delta(delta["text"])]
+        if delta.get("type") == "thinking_delta" and delta.get("thinking"):
+            return [ev.thinking_delta(delta["thinking"])]
+        if delta.get("type") == "input_json_delta" and delta.get("partial_json") and index in open_tools:
+            return [ev.tool_input_delta(open_tools[index], delta["partial_json"])]
+    return []
+
+
+def _prompt(request: Request, seen: int) -> list[dict[str, Any]]:
+    """Content for the new user message, with any history this Claude session has not seen."""
+    last = request.messages[-1]
+    earlier = request.messages[seen:-1]
+    text = user_text(last)
+    if earlier:
+        text = (f"<conversation_so_far>\n{transcript(earlier)}\n</conversation_so_far>\n\n"
+                f"Continue this conversation. The new message:\n\n{text}")
+    content: list[dict[str, Any]] = [
+        {"type": "image", "source": {"type": "base64", "media_type": p["media_type"], "data": p["data"]}}
+        for p in images(last)
+    ]
+    content.append({"type": "text", "text": text or "(no text)"})
+    return content
+
+
+async def _as_stream(content: list[dict[str, Any]]):
+    yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
+
+
+def _result_text(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for item in content:
+        if isinstance(item, dict):
+            parts.append(item.get("text") or (f"[{item.get('type', 'content')}]" if item.get("type") != "text" else ""))
+    return "\n".join(p for p in parts if p)
+
+
+def _host_tools(tools: list[Any], cwd: str) -> Any:
+    """Serve Jarvis's own tools (memory, knowledge, images) to Claude Code in-process."""
+    from claude_agent_sdk import create_sdk_mcp_server
+    from claude_agent_sdk import tool as sdk_tool
+
+    from ..runtime.tools import ToolContext
+
+    def wrap(item: Any) -> Any:
+        @sdk_tool(item.name, item.description, item.parameters)
+        async def handler(arguments: dict[str, Any]) -> dict[str, Any]:
+            result = await item.run(arguments or {}, ToolContext(cwd=cwd))
+            content = [{"type": "text", "text": result.output}]
+            content += [{"type": "image", "data": p["data"], "mimeType": p["media_type"]} for p in result.images]
+            return {"content": content, "is_error": result.is_error}
+        return handler
+
+    return create_sdk_mcp_server(MCP_SERVER, "1.0.0", [wrap(item) for item in tools])
+
+
+def _assistant_error(code: str) -> ProviderError:
+    if code == "authentication_failed":
+        return ProviderError("signed_out", "Claude Code is not signed in.", "Run: jarvis login claude")
+    if code == "billing_error":
+        return ProviderError("quota", "The Claude subscription cannot be used for this request.",
+                             "Check the plan on claude.ai.")
+    if code == "rate_limit":
+        return ProviderError("quota", "The Claude subscription reached its usage limit.",
+                             "Wait for the limit to reset, or switch model with /model.")
+    if code == "server_error":
+        return ProviderError("overloaded", "Claude is not available right now.", "Try again shortly.")
+    return ProviderError("unknown", f"Claude Code reported: {code}")
+
+
+def _result_error(message: Any) -> ProviderError:
+    status = getattr(message, "api_error_status", None)
+    text = (message.result or "; ".join(message.errors or []) or message.subtype or "The turn failed.").strip()
+    lowered = text.lower()
+    if status == 401 or "login" in lowered or "authenticat" in lowered:
+        return ProviderError("signed_out", "Claude Code is not signed in.", "Run: jarvis login claude", status)
+    if status == 429 or "usage limit" in lowered or "limit reached" in lowered:
+        return ProviderError("quota", f"Claude subscription: {text}", "Wait for the limit to reset, or switch model.", status)
+    if status and status >= 500:
+        return ProviderError("overloaded", "Claude is not available right now.", "Try again shortly.", status)
+    if message.subtype == "error_max_turns":
+        return ProviderError("unknown", "Claude Code reached its step limit for one turn.", "Send 'continue'.")
+    return ProviderError("unknown", f"Claude Code: {text}", status=status)
