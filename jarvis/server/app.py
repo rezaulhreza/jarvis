@@ -1,0 +1,725 @@
+"""The web server: a small REST API, one WebSocket for live turns, and the built web UI.
+
+It listens on this machine only by default. The agent can run commands, so
+requests from other web origins are refused.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import mimetypes
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+
+from .. import __version__
+from ..llm import ProviderError
+from ..llm.catalog import BY_ID, flag
+from ..runtime import computer, media
+from ..runtime.agent import Agent, Turn
+from ..runtime.config import EFFORTS, PERMISSION_MODES, ConfigError
+from ..runtime.memory import MemoryError_
+from ..runtime.projects import ProjectError
+from ..runtime.projects import normal as normal_path
+from ..runtime.services import Services
+
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_PRIVATE_READS = ("/api/fs/", "/api/projects")
+_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+_MAX_UPLOAD = 25 * 1024 * 1024
+_SECTIONS = {"voice": ("stt", "tts", "voice"), "media": ("image",), "knowledge": ("embeddings",),
+             "web": ("searxng_url", "firecrawl_url", "firecrawl_api_key")}
+_SECRET_FIELDS = {"firecrawl_api_key"}
+_ROUTE_FIELDS = {"stt", "tts", "image", "embeddings"}  # section fields that name a provider/model route
+
+
+def web_dist() -> Path | None:
+    package = Path(__file__).resolve().parent.parent
+    for candidate in (package / "web_dist", package.parent / "web" / "dist"):
+        if (candidate / "index.html").exists():
+            return candidate
+    return None
+
+
+def _origin_allowed(origin: str | None, host: str | None) -> bool:
+    """True for no origin (not a browser), this server's own origin, or a page on this machine."""
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    if parsed.hostname in _LOCAL_HOSTS:
+        return True
+    return bool(host) and parsed.netloc == host
+
+
+def create_app(services: Services | None = None, cwd: str | None = None) -> FastAPI:
+    services = services or Services()
+    agent = Agent(services)
+    default_cwd = cwd or os.getcwd()
+    sockets: set[WebSocket] = set()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        for turn in list(agent.turns.values()):
+            turn.cancel()
+        await services.aclose()
+
+    app = FastAPI(title="Jarvis", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.state.services, app.state.agent = services, agent
+
+    def broadcast(payload: dict[str, Any]) -> None:
+        for socket in list(sockets):
+            asyncio.ensure_future(_send(socket, payload))
+
+    agent.on_session_change = lambda session: broadcast({"type": "session", "session": _public_session(session)})
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        # Folder names are private, so another site may not even read them.
+        private = request.url.path.startswith(_PRIVATE_READS)
+        if (private or request.method not in ("GET", "HEAD", "OPTIONS")) and not _origin_allowed(
+                request.headers.get("origin"), request.headers.get("host")):
+            return JSONResponse({"detail": "Requests from other sites are not allowed."}, status_code=403)
+        return await call_next(request)
+
+    @app.exception_handler(ProviderError)
+    async def provider_error(request: Request, exc: ProviderError):
+        return JSONResponse({"detail": exc.message, "hint": exc.hint, "kind": exc.kind}, status_code=502)
+
+    @app.exception_handler(media.MediaError)
+    async def media_error(request: Request, exc: media.MediaError):
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    # --- state and settings ----------------------------------------------------
+
+    @app.get("/api/state")
+    async def state():
+        return {
+            "version": __version__, "cwd": default_cwd, "chat": services.settings.chat,
+            "providers": await services.registry.overview(), "personas": services.personas(),
+            "modes": list(PERMISSION_MODES), "efforts": list(EFFORTS),
+            "capabilities": media.capabilities(services.registry), "sections": _sections(services),
+        }
+
+    @app.get("/api/usage")
+    async def usage(refresh: bool = False):
+        return await agent.usage(refresh)
+
+    @app.put("/api/chat")
+    async def set_chat(body: dict[str, Any]):
+        if body.get("permission_mode") not in (None, *PERMISSION_MODES):
+            raise HTTPException(400, "Unknown permission mode.")
+        if body.get("effort") not in (None, *EFFORTS):
+            raise HTTPException(400, "Unknown effort.")
+        for key in ("vision", "fast"):
+            if key in body:
+                _check_route(services, key, body[key])
+        if "fallbacks" in body:
+            if not isinstance(body["fallbacks"], list):
+                raise HTTPException(400, "fallbacks must be a list of provider/model routes.")
+            for route in body["fallbacks"]:
+                _check_route(services, "Each fallback", route)
+        try:
+            services.settings.set_chat(**body)
+        except ConfigError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return services.settings.chat
+
+    @app.put("/api/settings/{section}")
+    async def set_section(section: str, body: dict[str, Any]):
+        if section == "computer":
+            services.settings.set_section(section, _computer_update(services.settings.section(section), body))
+            return _sections(services)[section]  # the tool reads the section each turn, so the next turn uses it
+        if section not in _SECTIONS:
+            raise HTTPException(404, "Unknown settings section.")
+        current = services.settings.section(section)
+        for key in _SECTIONS[section]:
+            if key in body and key in _ROUTE_FIELDS:
+                _check_route(services, key, body[key])
+        for key in _SECTIONS[section]:
+            if key in body:
+                if body[key] in (None, ""):
+                    current.pop(key, None)
+                else:
+                    current[key] = str(body[key])
+        services.settings.set_section(section, current)
+        if section == "knowledge":
+            services._knowledge = None  # reopen with the new embedding model
+        return _sections(services)[section]
+
+    @app.get("/api/providers/{provider_id}/models")
+    async def models(provider_id: str):
+        provider = services.registry.get(provider_id)
+        found = await provider.list_models()
+        return {"models": [model.to_dict() for model in found], "default": await provider.default_model()}
+
+    @app.put("/api/providers/{provider_id}")
+    async def set_provider(provider_id: str, body: dict[str, Any]):
+        saved = services.settings.provider(provider_id)
+        if provider_id not in BY_ID and not any(body.get(key) or saved.get(key) for key in ("base_url", "acp")):
+            raise HTTPException(400, "A custom provider needs a base_url, or an acp command for an ACP agent.")
+        if not provider_id.replace("-", "").replace("_", "").isalnum():
+            raise HTTPException(400, "A provider id is letters, digits, hyphens and underscores.")
+        fields: dict[str, Any] = {key: (str(body[key]).strip() or None) if body[key] is not None else None
+                                  for key in ("api_key", "base_url", "label", "model") if key in body}
+        if "lean" in body:  # Claude and ChatGPT: true keeps the small fixed tool set
+            fields["lean"] = None if body["lean"] is None else flag(body["lean"])
+        if "acp" in body:  # an ACP agent: the command and its arguments
+            command = body["acp"]
+            if command is not None and (not isinstance(command, list) or not command
+                                        or not all(isinstance(part, str) and part for part in command)):
+                raise HTTPException(400, "acp must be a list of strings that holds the command and its arguments.")
+            fields["acp"] = command
+        services.settings.set_provider(provider_id, **fields)
+        return next(row for row in await services.registry.overview() if row["id"] == provider_id)
+
+    @app.delete("/api/providers/{provider_id}")
+    async def delete_provider(provider_id: str):
+        services.settings.remove_provider(provider_id)
+        return {"ok": True}
+
+    # --- sessions --------------------------------------------------------------
+
+    @app.get("/api/sessions")
+    async def sessions(q: str = "", project: str | None = None):
+        # A side chat belongs to its chat and is opened from it, so it is not in the list.
+        cwd = normal_path(project) if project else None
+        return {"sessions": [_public_session(s, agent) for s in services.store.sessions(q, cwd=cwd)
+                             if not s["state"].get("side_of")]}
+
+    @app.post("/api/sessions")
+    async def create_session(body: dict[str, Any] | None = None):
+        folder = (body or {}).get("cwd") or default_cwd
+        if not Path(folder).expanduser().is_dir():
+            raise HTTPException(400, "That folder does not exist.")
+        if (body or {}).get("cwd"):
+            services.projects.touch(folder)  # a chat started in a project is a use of it
+        return _public_session(services.store.create_session(cwd=normal_path(folder)), agent)
+
+    @app.get("/api/sessions/{session_id}")
+    async def session(session_id: str):
+        found = services.store.session(session_id)
+        if found is None:
+            raise HTTPException(404, "No such chat.")
+        return {"session": _public_session(found, agent), "messages": services.store.messages(session_id)}
+
+    @app.patch("/api/sessions/{session_id}")
+    async def rename_session(session_id: str, body: dict[str, Any]):
+        if services.store.session(session_id) is None:
+            raise HTTPException(404, "No such chat.")
+        fields = {key: str(body[key]) for key in ("title", "cwd") if body.get(key)}
+        if "cwd" in fields and not Path(fields["cwd"]).expanduser().is_dir():
+            raise HTTPException(400, "That folder does not exist.")
+        if "goal" in body:  # a goal keeps Jarvis working until it is met; null clears it
+            current = services.store.session(session_id)
+            fields["state"] = {**current["state"], "goal": str(body["goal"]).strip() or None if body["goal"] else None}
+        services.store.update_session(session_id, **fields)
+        return _public_session(services.store.session(session_id), agent)
+
+    @app.delete("/api/sessions/{session_id}")
+    async def delete_session(session_id: str):
+        session = services.store.session(session_id)
+        state = session["state"] if session else {}
+        parent = services.store.session(state["side_of"]) if state.get("side_of") else None
+        if parent and parent["state"].get("side") == session_id:
+            services.store.update_session(parent["id"], state={k: v for k, v in parent["state"].items() if k != "side"})
+        ok = False
+        for target in [session_id, state.get("side")]:  # the side chat goes with its chat
+            if not target:
+                continue
+            turn = agent.active(target)
+            if turn:
+                turn.cancel()
+                await turn.wait()
+            agent.forget(target)
+            ok = services.store.delete_session(target) or ok
+        return {"ok": ok}
+
+    @app.post("/api/sessions/{session_id}/fork")
+    async def fork_session(session_id: str):
+        """The chat's side chat: a copy for a side question that leaves the original as it is. One per chat."""
+        copy = agent.side_chat(session_id)
+        if copy is None:
+            raise HTTPException(404, "No such chat.")
+        return _public_session(copy, agent)
+
+    @app.post("/api/sessions/{session_id}/undo")
+    async def undo(session_id: str):
+        """Put back the files Jarvis's own tools changed in the most recent turn that changed files."""
+        if services.store.session(session_id) is None:
+            raise HTTPException(404, "No such chat.")
+        try:
+            return agent.undo(session_id)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/sessions/{session_id}/compact")
+    async def compact(session_id: str):
+        if agent.active(session_id):
+            raise HTTPException(409, "Wait for the current turn to finish.")
+        return {"message": await agent.compact(session_id)}
+
+    # --- projects and folders --------------------------------------------------
+
+    @app.get("/api/projects")
+    async def projects():
+        return {"projects": services.projects.list()}
+
+    @app.post("/api/projects")
+    async def open_project(body: dict[str, Any]):
+        try:
+            return services.projects.open(str(body.get("path") or ""))
+        except ProjectError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.delete("/api/projects")
+    async def remove_project(path: str):
+        """Take a project off the list. Its chats and the folder itself stay as they are."""
+        return {"ok": services.projects.remove(path)}
+
+    @app.get("/api/fs/dirs")
+    async def folders(path: str | None = None):
+        """The sub-folders of a folder, for the folder browser. Names of folders only: no files, no contents."""
+        return _list_folders(path)
+
+    # --- memory, skills, knowledge ---------------------------------------------
+
+    @app.get("/api/memory")
+    async def memory():
+        return {"user": services.memory.read("user"), "memory": services.memory.read("memory"),
+                "skills": [{"name": s.name, "description": s.description} for s in services.skills.list()]}
+
+    @app.put("/api/memory")
+    async def set_memory(body: dict[str, Any]):
+        try:
+            for target in ("user", "memory"):
+                if target in body:
+                    services.memory.write(target, str(body[target]))
+        except MemoryError_ as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return await memory()
+
+    @app.get("/api/skills")
+    async def skills():
+        own = services.root / "skills"
+        return {"skills": [{"name": s.name, "description": s.description, "body": s.body(),
+                            "own": own in s.path.parents} for s in services.skills.list()]}
+
+    @app.put("/api/skills/{name}")
+    async def save_skill(name: str, body: dict[str, Any]):
+        try:
+            services.skills.save(name, str(body.get("description") or ""), str(body.get("body") or ""))
+        except MemoryError_ as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return await skills()
+
+    @app.delete("/api/skills/{name}")
+    async def delete_skill(name: str):
+        return {"ok": services.skills.delete(name)}
+
+    @app.get("/api/skills/search")
+    async def search_skills(q: str):
+        """Skill repositories from the public registry (GitHub topics)."""
+        from ..runtime.memory import search_registry
+        try:
+            return {"results": await asyncio.to_thread(search_registry, q)}
+        except MemoryError_ as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @app.post("/api/skills/install")
+    async def install_skill(body: dict[str, Any]):
+        """Clone a skill repository into the user's skills folder. A skill is instructions: the user must read it."""
+        url = str(body.get("url") or "")
+        if not url.startswith("https://") or not url.endswith(".git"):
+            raise HTTPException(400, "Give the https clone URL of a git repository.")
+        target = services.root / "skills" / url.rstrip("/").split("/")[-1].removesuffix(".git")
+        if target.exists():
+            raise HTTPException(409, "A skill folder with that name already exists.")
+        process = await asyncio.create_subprocess_exec("git", "clone", "--depth", "1", url, str(target),
+                                                       stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        _, error = await process.communicate()
+        if process.returncode != 0:
+            raise HTTPException(502, f"git clone failed: {error.decode(errors='replace').strip()[-200:]}")
+        return await skills()
+
+    @app.get("/api/workflows")
+    async def workflows():
+        return {"workflows": services.workflows.list()}
+
+    @app.put("/api/workflows/{name}")
+    async def save_workflow(name: str, body: dict[str, Any]):
+        try:
+            services.workflows.save(name, str(body.get("description") or ""), str(body.get("body") or ""))
+        except MemoryError_ as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return await workflows()
+
+    @app.delete("/api/workflows/{name}")
+    async def delete_workflow(name: str):
+        return {"ok": services.workflows.delete(name)}
+
+    @app.get("/api/connectors/presets")
+    async def connector_presets():
+        """Known servers the UI can offer with one click, for example Browser Pilot."""
+        from ..runtime.connectors import PRESETS
+        return {"presets": PRESETS}
+
+    @app.get("/api/connectors")
+    async def connectors():
+        """MCP servers from settings with their live state. Header and environment values are never sent."""
+        await services.connectors.ensure_started()
+        live = {row["name"]: row for row in services.connectors.status()}
+        rows = []
+        for name, entry in services.settings.section("connectors").items():
+            if not isinstance(entry, dict):
+                continue
+            state = live.get(name, {})
+            rows.append({"name": name, "command": entry.get("command"), "args": entry.get("args") or [],
+                         "url": entry.get("url"), "enabled": entry.get("enabled", True),
+                         "env": sorted((entry.get("env") or {}).keys()), "headers": sorted((entry.get("headers") or {}).keys()),
+                         "ready": bool(state.get("ready")), "tools": state.get("tools", 0), "error": state.get("error", "")})
+        return {"connectors": rows, "tool_names": [tool.name for tool in services.connectors.tools()]}
+
+    @app.put("/api/connectors/{name}")
+    async def save_connector(name: str, body: dict[str, Any]):
+        if not name.replace("-", "").replace("_", "").isalnum():
+            raise HTTPException(400, "A connector name is letters, digits, hyphens and underscores.")
+        if not body.get("command") and not body.get("url"):
+            raise HTTPException(400, "A connector needs a command or a URL.")
+        section = services.settings.section("connectors")
+        previous = section.get(name) if isinstance(section.get(name), dict) else {}
+        entry: dict[str, Any] = {"enabled": bool(body.get("enabled", True))}
+        if body.get("url"):
+            entry["url"] = str(body["url"])
+        else:
+            entry["command"] = str(body["command"])
+            entry["args"] = [str(a) for a in body.get("args") or []]
+        for key in ("env", "headers"):
+            # A value left out keeps what is stored, because the UI never receives stored values.
+            given = body.get(key) if isinstance(body.get(key), dict) else None
+            merged = {str(k): str(v) for k, v in (given if given is not None else previous.get(key) or {}).items() if v != ""}
+            if merged:
+                entry[key] = merged
+        section[name] = entry
+        services.settings.set_section("connectors", section)
+        await services.reload_connectors()
+        return await connectors()
+
+    @app.delete("/api/connectors/{name}")
+    async def delete_connector(name: str):
+        section = services.settings.section("connectors")
+        section.pop(name, None)
+        services.settings.set_section("connectors", section)
+        await services.reload_connectors()
+        return await connectors()
+
+    @app.get("/api/knowledge")
+    async def knowledge():
+        base = services.knowledge()
+        sources, stats = await asyncio.gather(asyncio.to_thread(base.list_sources), asyncio.to_thread(base.stats))
+        return {"stats": stats, "sources": [vars(source) if hasattr(source, "__dict__") else
+                                            {k: getattr(source, k) for k in ("source", "title", "kind", "chunks", "updated_at")}
+                                            for source in sources]}
+
+    @app.post("/api/knowledge")
+    async def add_knowledge(file: UploadFile = File(...)):
+        from ..knowledge import KnowledgeError, extract_bytes
+        data = await _read_upload(file)
+        try:
+            document = extract_bytes(data, file.filename or "document")
+            result = await asyncio.to_thread(services.knowledge().add_text, document.text,
+                                             file.filename or "document", document.title)
+        except KnowledgeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"source": result.source, "chunks": result.chunks, "status": result.status,
+                "warning": services.knowledge().last_warning}
+
+    @app.delete("/api/knowledge")
+    async def remove_knowledge(source: str):
+        return {"ok": await asyncio.to_thread(services.knowledge().remove, source)}
+
+    # --- attachments, files, voice ---------------------------------------------
+
+    @app.post("/api/attachments")
+    async def attachment(file: UploadFile = File(...)):
+        """Turn an uploaded file into a message block: an image as it is, a document as its text."""
+        data = await _read_upload(file)
+        name = file.filename or "file"
+        kind = file.content_type or mimetypes.guess_type(name)[0] or ""
+        if kind in _IMAGE_TYPES:
+            return {"type": "image", "name": name, "media_type": kind, "data": base64.b64encode(data).decode()}
+        from ..knowledge import KnowledgeError, extract_bytes
+        from ..knowledge.extract import UnsupportedDocument
+        try:
+            document = extract_bytes(data, name)
+        except UnsupportedDocument as exc:
+            if exc.by_type:  # the knowledge-base wording ("cannot be indexed") reads wrong in a chat
+                raise HTTPException(400, f"Jarvis cannot read {name} in a chat. Attach an image, a PDF, "
+                                         "a DOCX file or a text file instead.") from exc
+            raise HTTPException(400, str(exc)) from exc
+        except KnowledgeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"type": "document", "name": name, "text": document.text, "kind": document.kind}
+
+    @app.get("/api/files")
+    async def generated_file(path: str):
+        """Serve a file Jarvis made (generated images). Nothing outside the generated folder."""
+        root = (services.root / "generated").resolve()
+        target = Path(path).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            raise HTTPException(404, "No such file.")
+        return FileResponse(target)
+
+    @app.post("/api/voice/transcribe")
+    async def transcribe(file: UploadFile = File(...), language: str | None = None):
+        data = await _read_upload(file)
+        text = await media.transcribe(services.registry, data, file.filename or "speech.webm",
+                                      file.content_type or "audio/webm", language)
+        return {"text": text}
+
+    @app.post("/api/voice/speak")
+    async def speak(body: dict[str, Any]):
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise HTTPException(400, "There is no text to speak.")
+        stream = media.speak(services.registry, text[:4000], body.get("voice"))
+        try:
+            first = await stream.__anext__()  # fail here, with a JSON error, not in the middle of the audio
+        except StopAsyncIteration:
+            raise HTTPException(502, "The speech server sent no audio.") from None
+
+        async def audio():
+            yield first
+            async for chunk in stream:
+                yield chunk
+
+        return StreamingResponse(audio(), media_type="audio/mpeg")
+
+    # --- live turns ------------------------------------------------------------
+
+    @app.websocket("/ws")
+    async def live(socket: WebSocket):
+        if not _origin_allowed(socket.headers.get("origin"), socket.headers.get("host")):
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        sockets.add(socket)
+        followers: dict[str, asyncio.Task] = {}
+
+        def follow(turn: Turn) -> None:
+            previous = followers.get(turn.session_id)
+            if previous and not previous.done():
+                previous.cancel()
+
+            async def pump() -> None:
+                async for event in turn.events():
+                    if not await _send(socket, event):
+                        return
+
+            followers[turn.session_id] = asyncio.create_task(pump())
+
+        try:
+            while True:
+                message = await socket.receive_json()
+                kind = message.get("type")
+                session_id = message.get("session_id")
+                if kind == "send":
+                    content = _clean_content(message.get("content"))
+                    if not content:
+                        await _send(socket, {"type": "error", "message": "The message is empty."})
+                        continue
+                    if not session_id or services.store.session(session_id) is None:
+                        folder = message.get("cwd")
+                        if folder and (not isinstance(folder, str) or not Path(folder).expanduser().is_dir()):
+                            await _send(socket, {"type": "error", "message": "That folder does not exist.",
+                                                 "request_id": message.get("request_id")})
+                            continue
+                        if folder:
+                            services.projects.touch(folder)  # a chat started in a project is a use of it
+                        created = services.store.create_session(cwd=normal_path(folder) if folder else default_cwd)
+                        session_id = created["id"]
+                        await _send(socket, {"type": "session", "session": _public_session(created, agent),
+                                             "request_id": message.get("request_id")})
+                    overrides = {key: message[key] for key in ("provider", "model", "effort", "permission_mode", "persona")
+                                 if message.get(key)}
+                    try:
+                        follow(agent.start_turn(session_id, content, **overrides))
+                    except RuntimeError as exc:
+                        await _send(socket, {"type": "error", "session_id": session_id, "message": str(exc)})
+                elif kind == "subscribe":
+                    turn = agent.active(session_id) if session_id else None
+                    if turn:
+                        follow(turn)
+                elif kind == "approve":
+                    turn = agent.active(session_id) if session_id else None
+                    if turn:
+                        turn.approve(str(message.get("id")), str(message.get("decision")))
+                elif kind == "steer":
+                    turn = agent.active(session_id) if session_id else None
+                    content = _clean_content(message.get("content"))
+                    accepted = bool(turn and content and turn.steer(content))
+                    await _send(socket, {"type": "steer.result", "session_id": session_id, "accepted": accepted,
+                                         "request_id": message.get("request_id")})
+                elif kind == "answer":
+                    turn = agent.active(session_id) if session_id else None
+                    if turn:
+                        turn.answer(str(message.get("id")), str(message.get("answer") or ""))
+                elif kind == "cancel":
+                    turn = agent.active(session_id) if session_id else None
+                    if turn:
+                        turn.cancel()
+        except (WebSocketDisconnect, RuntimeError):
+            pass  # the tab closed; turns keep running and are saved
+        finally:
+            sockets.discard(socket)
+            for task in followers.values():
+                task.cancel()
+
+    # --- the web UI ------------------------------------------------------------
+
+    dist = web_dist()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def ui(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404, "Not found.")
+        if dist is None:
+            return JSONResponse({"detail": "The web UI is not built. Run: cd web && npm install && npm run build"},
+                                status_code=503)
+        target = (dist / path).resolve()
+        if path and target.is_relative_to(dist) and target.is_file():
+            return FileResponse(target)
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+
+    return app
+
+
+async def _send(socket: WebSocket, payload: dict[str, Any]) -> bool:
+    try:
+        await socket.send_json(payload)
+        return True
+    except (WebSocketDisconnect, RuntimeError):
+        return False
+
+
+async def _read_upload(file: UploadFile) -> bytes:
+    data = await file.read(_MAX_UPLOAD + 1)
+    if len(data) > _MAX_UPLOAD:
+        raise HTTPException(413, "The file is larger than 25 MB.")
+    if not data:
+        raise HTTPException(400, "The file is empty.")
+    return data
+
+
+def _clean_content(content: Any) -> list[dict[str, Any]]:
+    """Keep only the block types a user message may hold, with the fields each one needs."""
+    cleaned: list[dict[str, Any]] = []
+    for item in content if isinstance(content, list) else []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "text" and isinstance(item.get("text"), str) and item["text"].strip():
+            cleaned.append({"type": "text", "text": item["text"]})
+        elif item.get("type") == "image" and item.get("media_type") in _IMAGE_TYPES and isinstance(item.get("data"), str):
+            cleaned.append({"type": "image", "media_type": item["media_type"], "data": item["data"],
+                            "name": str(item.get("name") or "image")})
+        elif item.get("type") == "document" and isinstance(item.get("text"), str):
+            cleaned.append({"type": "document", "name": str(item.get("name") or "file"), "text": item["text"]})
+    return cleaned
+
+
+def _list_folders(path: str | None) -> dict[str, Any]:
+    """A folder's visible sub-folders, sorted by name. The home folder when no path is given."""
+    home = Path.home()
+    folder = Path(path).expanduser() if path else home
+    if not folder.is_dir():
+        raise HTTPException(400, "That folder does not exist.")
+    folder = folder.resolve()
+    try:
+        with os.scandir(folder) as entries:
+            names = []
+            for entry in entries:
+                try:
+                    if not entry.name.startswith(".") and entry.is_dir():
+                        names.append(entry.name)
+                except OSError:  # a broken link or an entry that went away
+                    continue
+    except PermissionError as exc:
+        raise HTTPException(403, "Your account has no permission to read that folder.") from exc
+    except OSError as exc:
+        raise HTTPException(400, f"That folder cannot be read: {exc.strerror or exc}") from exc
+    names.sort(key=lambda name: (name.casefold(), name))
+    return {"path": str(folder), "parent": str(folder.parent) if folder.parent != folder else None, "home": str(home),
+            "dirs": [{"name": name, "path": str(folder / name)} for name in names]}
+
+
+def _public_session(session: dict[str, Any] | None, agent: Agent | None = None) -> dict[str, Any]:
+    session = session or {}
+    state = session.get("state") or {}
+    return {"id": session.get("id"), "title": session.get("title") or "New chat", "cwd": session.get("cwd"),
+            "provider": session.get("provider"), "model": session.get("model"),
+            "created_at": session.get("created_at"), "updated_at": session.get("updated_at"),
+            "context": state.get("context"), "compacted": bool(state.get("compact")), "todos": state.get("todos") or [],
+            "goal": state.get("goal"), "side_of": state.get("side_of"), "side": state.get("side"),
+            "busy": bool(agent and session.get("id") and agent.active(session["id"]))}
+
+
+def _check_route(services: Services, name: str, value: Any) -> None:
+    """A route setting is empty, a provider, or provider/model with a provider Jarvis knows. Else answer 400."""
+    if value in (None, ""):
+        return
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(400, f"{name} must be a provider or provider/model, written as text.")
+    if services.registry.split_route(value.strip()) is None:
+        provider = value.strip().partition("/")[0]
+        raise HTTPException(400, f"{name} must be a provider or provider/model. Jarvis has no provider called {provider}.")
+
+
+def _sections(services: Services) -> dict[str, dict[str, Any]]:
+    """Feature settings for the UI. Secrets are reported as set or not set, never sent."""
+    out: dict[str, dict[str, Any]] = {}
+    for name, keys in _SECTIONS.items():
+        stored = services.settings.section(name)
+        out[name] = {key: (bool(stored.get(key)) if key in _SECRET_FIELDS else stored.get(key)) for key in keys
+                     if isinstance(stored.get(key), (str, type(None)))}
+    merged = computer.settings_of(services.settings.section("computer"))
+    out["computer"] = {key: merged[key] for key in _COMPUTER_FIELDS}
+    return out
+
+
+_COMPUTER_FIELDS = ("enabled", "pointer", "max_actions")
+MAX_COMPUTER_ACTIONS = 500
+
+
+def _computer_update(current: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """The computer section with the typed values from ``body``. None puts a value back to its default."""
+    updated = dict(current)
+    for key in ("enabled", "pointer"):
+        if key not in body:
+            continue
+        if body[key] is None:
+            updated.pop(key, None)
+        elif isinstance(body[key], bool):
+            updated[key] = body[key]
+        else:
+            raise HTTPException(400, f"{key} must be true or false.")
+    if "max_actions" in body:
+        value = body["max_actions"]
+        if value is None:
+            updated.pop("max_actions", None)
+        elif isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_COMPUTER_ACTIONS:
+            updated["max_actions"] = value
+        else:
+            raise HTTPException(400, f"max_actions must be a whole number from 1 to {MAX_COMPUTER_ACTIONS}.")
+    return updated
+
+
+def serve(host: str = "127.0.0.1", port: int = 7777, cwd: str | None = None) -> None:
+    import uvicorn
+
+    uvicorn.run(create_app(cwd=cwd), host=host, port=port, log_level="warning")
