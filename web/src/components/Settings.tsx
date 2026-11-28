@@ -278,10 +278,10 @@ function Voice() {
           : 'Jarvis uses the speech server set below.'}>
         <LocalVoiceSettings />
         <WakeSetting />
-        <Field label="Speech-to-text model" help={ROUTE_HELP.replace('ollama/llava', 'groq/whisper-large-v3')}>
+        <Field label="Speech-to-text model" help="Write it as provider/model, for example groq/whisper-large-v3-turbo, deepgram/nova-3 or elevenlabs/scribe_v2.">
           <SavedInput value={sections.voice.stt ?? ''} placeholder="local, or provider/model" onSave={save('voice', 'stt')} />
         </Field>
-        <Field label="Text-to-speech model" help="Write it as provider/model.">
+        <Field label="Text-to-speech model" help="Write it as provider/model, for example deepgram/flux-haley-en or elevenlabs/eleven_flash_v2_5.">
           <SavedInput value={sections.voice.tts ?? ''} placeholder="local, or provider/model" onSave={save('voice', 'tts')} />
         </Field>
         {voices.length ? <VoicePicker voices={voices} current={capabilities?.voice ?? voices[0]} /> : (

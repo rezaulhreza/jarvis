@@ -29,6 +29,8 @@ Jarvis knows Anthropic, OpenAI, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral
 jarvis config set openai api_key
 ```
 
+Deepgram and ElevenLabs are for speech only, not chat. See [Voice](voice.md#use-another-speech-service).
+
 ## Cost
 
 Jarvis shows the cost of a chat only when the provider returns the cost with its answer. OpenRouter and xAI do. Other API providers return token counts only, so Jarvis shows the tokens and no cost. Local runtimes cost nothing. The Claude and ChatGPT subscriptions show as included in your plan.

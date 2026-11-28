@@ -2,7 +2,7 @@
 
 Jarvis can listen and speak without sending your voice anywhere. It downloads a small speech-to-text model and a natural-sounding voice to your computer. The web UI, the desktop app and the terminal use them, the Telegram bot understands voice messages with them, and all of it works offline.
 
-The built-in voice understands and speaks English. If you prefer a speech service, you can use one instead (see the last section).
+The built-in voice understands and speaks English. If you prefer a speech service, you can use one instead (see [Use another speech service](#use-another-speech-service)).
 
 ## Set it up
 
@@ -96,18 +96,62 @@ The first time you dictate, your system may ask whether the terminal can use the
 
 The microphone button and voice mode use the built-in voice as soon as it is installed. Your browser asks once whether the page can use the microphone. Answers are spoken in the voice that you picked. If the built-in voice is not installed yet, you can download it under Voice and images in the settings.
 
-## Use another speech service
+## Words and names
 
-You can send speech to any server with the OpenAI speech endpoints, on your computer or in the cloud. Set a provider and a model in your settings file:
+Speech-to-text does not always write a word the way you want it. Under Voice in the settings, or in the settings file, you can fix that:
 
 ```yaml
 voice:
-  stt: groq/whisper-large-v3
+  replace:              # heard phrase: written form
+    open code: OpenCode
+    jarvis: Jarvis
+  vocabulary: [Ferrolo, Laravel, Kubernetes]
+  remove_fillers: true  # the default
+```
+
+- `replace` changes a phrase each time Jarvis hears it. It matches whole words in any case, and the longest phrase wins.
+- `remove_fillers` takes out "um", "uh" and similar sounds, and words said twice by mistake ("the the").
+- `vocabulary` tells a speech service the words and names to expect. Groq, OpenAI, Deepgram and ElevenLabs use it. The built-in voice cannot use it, so use `replace` there.
+
+The Try box in the settings shows what your settings make of a sentence.
+
+These steps run for every speech-to-text engine, the built-in voice included.
+
+## Use another speech service
+
+A setting with a provider and a model always wins over the built-in voice. To use the built-in voice again, remove the setting or set it to `local`. You can mix the two, for example a service for speech-to-text and the built-in voice for speech.
+
+### Any OpenAI-compatible server
+
+Jarvis can use any server with the OpenAI speech endpoints, on your computer or in the cloud:
+
+```yaml
+voice:
+  stt: openai/gpt-4o-mini-transcribe
   tts: openai/gpt-4o-mini-tts
   voice: alloy
 ```
 
-A setting with a provider and a model always wins over the built-in voice. To use the built-in voice again, remove the setting or set it to `local`. You can mix the two, for example a server for speech-to-text and the built-in voice for speech.
+### Groq
+
+1. Get an API key from the Groq console, and set `GROQ_API_KEY`, or add the key to the Groq provider in the settings.
+2. Set `voice.stt` to `groq/whisper-large-v3-turbo`.
+
+### Deepgram
+
+1. Get an API key from the Deepgram console, and set `DEEPGRAM_API_KEY`, or add the key to the Deepgram provider in the settings.
+2. For speech-to-text, set `voice.stt` to `deepgram/nova-3`, or to `deepgram` alone for the default model.
+3. For speech, set `voice.tts` to a Deepgram voice, for example `deepgram/flux-haley-en`. Flux voices and the older Aura voices (`aura-2-...`) both work.
+
+Deepgram's Flux speech-to-text models take live streamed audio only, so Jarvis uses Nova for speech-to-text.
+
+### ElevenLabs
+
+1. Get an API key from ElevenLabs, and set `ELEVENLABS_API_KEY`, or add the key to the ElevenLabs provider in the settings.
+2. For speech, set `voice.tts` to a model, for example `elevenlabs/eleven_flash_v2_5`, and set `voice.voice` to the id of an ElevenLabs voice. You find the id in the voice library.
+3. For speech-to-text, set `voice.stt` to `elevenlabs/scribe_v2`.
+
+Deepgram and ElevenLabs are for speech only. Jarvis never offers them as a chat provider.
 
 ## Licences
 
