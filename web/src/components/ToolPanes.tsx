@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { ArrowLeft, ChevronRight, ExternalLink, File, Folder, FolderOpen, Globe, Info, PanelRight, RotateCw, SquareTerminal, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, File, Folder, FolderOpen, Globe, Info, PanelRight, SquareTerminal, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, ApiError } from '../lib/api'
 import type { ChatInfo, FileText, FileTree } from '../lib/api'
 import { compactNumber, shortPath } from '../lib/format'
 import { actions, useStore } from '../lib/store'
 import type { ToolPane } from '../lib/store'
+import { BrowserPane } from './BrowserPane'
 import { Menu } from './Menu'
 
 // The panes on the right of the chat: Files, Browser and Terminal. Each works in the folder of the open chat.
@@ -124,65 +125,6 @@ function FilesPane({ folder }: { folder: string | null }) {
     <div className="min-h-0 flex-1 overflow-y-auto py-1">
       <div className="mono truncate px-3 pb-1 text-[12px] text-muted" title={folder}>{shortPath(folder)}</div>
       <Branch key={folder} root={folder} path="" depth={0} onOpen={(file) => actions.openFile(file)} />
-    </div>
-  )
-}
-
-// --- Browser -------------------------------------------------------------------
-
-const BROWSER_KEY = 'jarvis.browserUrl'
-
-/** Only pages on this machine: a dev server, a local tool. */
-function localUrl(text: string): string | null {
-  const value = /^[a-z]+:\/\//i.test(text.trim()) ? text.trim() : `http://${text.trim()}`
-  try {
-    const url = new URL(value)
-    return (url.protocol === 'http:' || url.protocol === 'https:') && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ? url.href : null
-  } catch { return null }
-}
-
-type DesktopApi = { open_page?: (url: string) => Promise<boolean> }
-const desktop = () => (window as unknown as { pywebview?: { api?: DesktopApi } }).pywebview?.api
-
-function BrowserPane() {
-  const [address, setAddress] = useState(() => { try { return localStorage.getItem(BROWSER_KEY) ?? 'http://localhost:3000' } catch { return 'http://localhost:3000' } })
-  const [page, setPage] = useState<string | null>(() => localUrl(address))
-  const [problem, setProblem] = useState('')
-  const [reload, setReload] = useState(0)
-
-  function go(event?: React.FormEvent) {
-    event?.preventDefault()
-    const url = localUrl(address)
-    if (!url) return setProblem('The browser pane opens pages on this computer only, for example localhost:5173.')
-    setProblem('')
-    setAddress(url)
-    setPage(url)
-    setReload(reload + 1)
-    try { localStorage.setItem(BROWSER_KEY, url) } catch { /* storage is blocked */ }
-  }
-
-  function openOutside() {
-    if (!page) return
-    const window_ = desktop()
-    if (window_?.open_page) void window_.open_page(page)
-    else window.open(page, '_blank', 'noopener')
-  }
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <form onSubmit={go} className="flex h-10 shrink-0 items-center gap-1 border-b border-line px-1.5">
-        <button type="button" className="icon-btn !h-7 !w-7" aria-label="Reload" title="Reload" onClick={() => setReload(reload + 1)} disabled={!page}><RotateCw size={14} /></button>
-        <input className="field mono !h-7 min-w-0 flex-1 !text-[12.5px]" value={address} onChange={(event) => setAddress(event.target.value)}
-          aria-label="Address" spellCheck={false} placeholder="localhost:5173" />
-        <button type="button" className="icon-btn !h-7 !w-7" aria-label={desktop()?.open_page ? 'Open in its own window' : 'Open in a new tab'}
-          title={desktop()?.open_page ? 'Open in its own window' : 'Open in a new tab'} onClick={openOutside} disabled={!page}><ExternalLink size={14} /></button>
-      </form>
-      {problem && <p className="border-b border-line bg-warn-soft px-3 py-1.5 text-[12.5px]" role="alert">{problem}</p>}
-      {page ? (
-        <iframe key={`${page}#${reload}`} src={page} title="Browser" className="min-h-0 flex-1 border-0 bg-white"
-          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" />
-      ) : <p className="px-3 py-3 text-[13px] text-muted">Type the address of a page on this computer.</p>}
-      <p className="shrink-0 border-t border-line px-3 py-1 text-[11.5px] text-muted">A page that refuses to load in a frame opens with the button next to the address.</p>
     </div>
   )
 }

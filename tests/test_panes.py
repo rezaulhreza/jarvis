@@ -135,14 +135,15 @@ def test_deleting_a_started_session_takes_it_off_its_chat(services, work):
         assert store.session(parent["id"])["state"]["children"] == []
 
 
-def test_the_desktop_window_opens_only_pages_on_this_machine():
+def test_the_desktop_window_opens_web_pages_only():
     opened = []
     api = WindowApi(0, type("Webview", (), {"create_window": staticmethod(lambda *a, **k: opened.append(a[1]))}))
     assert local_page("http://localhost:3000/a") and local_page("https://127.0.0.1:8443") and local_page("http://[::1]:80")
     assert not local_page("https://example.com") and not local_page("file:///etc/passwd")
     assert not local_page("http://localhost.example.com") and not local_page("javascript:alert(1)")
-    assert api.open_page("http://localhost:5173/") and not api.open_page("https://example.com")
-    assert opened == ["http://localhost:5173/"]
+    assert api.open_page("http://localhost:5173/") and api.open_page("https://example.com/a")
+    assert not api.open_page("file:///etc/passwd") and not api.open_page("javascript:alert(1)")
+    assert opened == ["http://localhost:5173/", "https://example.com/a"]
 
 
 def test_the_info_panel_shows_folder_context_and_connectors(services, work):
