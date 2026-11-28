@@ -926,5 +926,128 @@ async def _closing(services, awaitable):
         await services.aclose()
 
 
+@main.group()
+def voice():
+    """The built-in voice: speech-to-text and text-to-speech on this computer."""
+
+
+def _megabytes(size: int) -> str:
+    return f"{size / 1_000_000:.0f} MB"
+
+
+@voice.command("setup")
+@click.option("-y", "--yes", is_flag=True, help="Download without asking first")
+def voice_setup(yes):
+    """Download the built-in voice and test it."""
+    from .runtime import local_voice
+
+    if not local_voice.engine_installed():
+        raise click.ClickException("The built-in voice needs the voice extra first. "
+                                   "Install it with: pip install 'jarvis-ai-assistant[voice]'")
+    todo = local_voice.missing()
+    if todo:
+        total = local_voice.download_size(todo)
+        click.echo(f"Jarvis will download these files into {local_voice.root()}:")
+        for item in todo:
+            click.echo(f"  {item.label:<34} {_megabytes(item.size):>7}")
+        click.echo(f"That is {_megabytes(total)} in all. Everything runs on this computer after the download.")
+        if not yes and not click.confirm("Download them now?", default=True):
+            click.echo("Nothing was downloaded.")
+            return
+        received: dict[str, int] = {}
+        with click.progressbar(length=total, label="Downloading", show_percent=True, show_eta=True) as bar:
+            def progress(item, done):
+                bar.update(done - received.get(item.target, 0))
+                received[item.target] = done
+            try:
+                local_voice.download(todo, progress)
+            except local_voice.VoiceError as exc:
+                raise click.ClickException(str(exc)) from exc
+    else:
+        click.echo(f"The built-in voice is already installed in {local_voice.root()}.")
+    click.echo("Testing it: Jarvis says a sentence, then transcribes what it said.")
+    try:
+        result = local_voice.selftest()
+    except local_voice.VoiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f'  Jarvis said:  "{result["said"]}"')
+    click.echo(f'  Jarvis heard: "{result["heard"]}"')
+    click.echo(f"  The models loaded in {result['load_seconds']} s. The first sound was ready after "
+               f"{result['first_audio_seconds']} s, {result['audio_seconds']} s of speech took {result['speak_seconds']} s "
+               f"to make, and transcribing it took {result['transcribe_seconds']} s.")
+    if result["match"]:
+        click.secho("The built-in voice works.", fg="green")
+    else:
+        click.secho("Jarvis heard other words than it said. Try dictation yourself to judge it.", fg="yellow")
+    section = _services().settings.section("voice")
+    routes = [f"voice.{key} is {section[key]}" for key in ("stt", "tts") if section.get(key) not in (None, "", "local")]
+    if routes:
+        click.echo(f"Your settings still send speech to a server ({', '.join(routes)}). "
+                   "Set them to local, or remove them, to use the built-in voice.")
+    else:
+        click.echo('The web app, the desktop app and the terminal now use it. Hear it with: jarvis voice say "Hello"')
+
+
+@voice.command("status")
+def voice_status():
+    """Show what is installed and what Jarvis uses for speech."""
+    from .runtime import local_voice, media
+
+    services = _services()
+    if local_voice.missing():
+        click.echo("The built-in voice is not installed. Run: jarvis voice setup")
+    else:
+        click.echo(f"The built-in voice is installed in {local_voice.root()} "
+                   f"({_megabytes(local_voice.disk_size())}).")
+    if not local_voice.engine_installed():
+        click.echo("The voice extra is not installed. Install it with: pip install 'jarvis-ai-assistant[voice]'")
+    caps = media.capabilities(services.registry)
+    section = services.settings.section("voice")
+    names = {"stt": ("Speech-to-text", "Moonshine base"), "tts": ("Text-to-speech", "Pocket TTS")}
+    for what, (job, model) in names.items():
+        engine = caps[f"{what}_engine"]
+        if engine == "local":
+            where = f"the built-in voice ({model})" if caps[what] else \
+                f"the built-in voice, but it is not ready. {local_voice.not_ready_message(what)}"
+        elif engine == "server":
+            where = f"{section.get(what)}" + ("" if caps[what] else ", which Jarvis does not know as a provider")
+        else:
+            where = "nothing yet. Run: jarvis voice setup"
+        click.echo(f"{job} uses {where}.")
+    if caps["tts_engine"] == "local" and caps["voices"]:
+        click.echo(f"Jarvis speaks as {caps['voice']}. The other voices are {', '.join(v for v in caps['voices'] if v != caps['voice'])}.")
+
+
+@voice.command("say")
+@click.argument("text", nargs=-1, required=True)
+@click.option("--voice", "voice_name", help="A built-in voice, such as alba or george")
+@click.option("-o", "--out", type=click.Path(dir_okay=False), help="Save the audio to this file instead of playing it")
+def voice_say(text, voice_name, out):
+    """Say a sentence with the voice Jarvis uses, or save it to a file."""
+    from .runtime import local_voice, media
+
+    services = _services()
+
+    async def collect() -> bytes:
+        return b"".join([chunk async for chunk in media.speak(services.registry, " ".join(text), voice_name)])
+
+    try:
+        audio = _run(_closing(services, collect()))
+    except media.MediaError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if out:
+        Path(out).write_bytes(local_voice.finish_wav(audio))
+        click.echo(f"Saved to {out}.")
+        return
+    player = local_voice.Player()
+    try:
+        player.play(local_voice.to_pcm(audio))
+        player.wait()
+    except local_voice.VoiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        player.close()
+
+
 if __name__ == "__main__":
     main()

@@ -9,6 +9,7 @@ from typing import Any
 from ..runtime.config import Settings
 from .base import Provider
 from .catalog import BY_ID, PREFERENCE, SPECS, Spec, acp_spec, custom_spec, flag
+from .pricing import Meter
 from .types import Event, ModelInfo, ProviderError, Request, Status
 
 __all__ = ["Registry", "Provider", "ProviderError", "Request", "Event", "ModelInfo", "Status", "complete"]
@@ -147,6 +148,10 @@ class Registry:
         if not model:
             raise ProviderError("not_found", f"{provider.spec.label} has no model to use.", provider.spec.help)
         return provider_id, model
+
+    def meter(self, provider_id: str) -> Meter:
+        """How a turn on this provider is billed (see pricing.py)."""
+        return Meter(self.get(provider_id).spec.kind)
 
     async def aclose(self) -> None:
         for _, provider in self._cache.values():

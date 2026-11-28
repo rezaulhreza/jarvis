@@ -148,6 +148,25 @@ class OpenAICompatProvider(Provider):
             raise _network_error(self, exc) from exc
 
 
+_TICKS_PER_USD = 10_000_000_000
+
+
+def returned_cost(provider_id: str, usage: dict[str, Any]) -> float | None:
+    """The cost of the request in USD, when the provider documents one in ``usage``. Else None.
+
+    OpenRouter: ``usage.cost`` in credits, and one credit is one US dollar
+    (openrouter.ai/docs/use-cases/usage-accounting, openrouter.ai/docs/faq).
+    xAI: ``usage.cost_in_usd_ticks``, 10,000,000,000 ticks per dollar (docs.x.ai chat completions reference).
+    """
+    if provider_id == "openrouter":
+        value = usage.get("cost")
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if provider_id == "xai":
+        ticks = usage.get("cost_in_usd_ticks")
+        return ticks / _TICKS_PER_USD if isinstance(ticks, int) and not isinstance(ticks, bool) else None
+    return None
+
+
 async def _parse(provider: OpenAICompatProvider, response: httpx.Response) -> AsyncIterator[Event]:
     text_parts: list[str] = []
     thinking_parts: list[str] = []
@@ -227,7 +246,8 @@ async def _parse(provider: OpenAICompatProvider, response: httpx.Response) -> As
         details = usage.get("prompt_tokens_details") or {}
         cached = details.get("cached_tokens") or 0
         prompt = usage.get("prompt_tokens") or 0
-        yield ev.usage(max(prompt - cached, 0), usage.get("completion_tokens") or 0, cache_read=cached)
+        yield ev.usage(max(prompt - cached, 0), usage.get("completion_tokens") or 0, cache_read=cached,
+                       cost_usd=returned_cost(provider.spec.id, usage))
     if calls:
         yield ev.stop("tool_use")
     elif finish == "length":

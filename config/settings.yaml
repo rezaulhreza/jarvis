@@ -32,10 +32,11 @@ providers:
   # opencode:
   #   acp: ["opencode", "acp"]
 
-voice:
-  stt: null                     # provider/model for speech-to-text
-  tts: null                     # provider/model for text-to-speech
-  voice: null                   # voice name the TTS model accepts
+voice:                          # jarvis voice setup installs a voice that runs on this computer
+  stt: null                     # local, or provider/model for a speech server; empty uses local once it is installed
+  tts: null                     # local, or provider/model for a speech server; empty uses local once it is installed
+  voice: null                   # a built-in voice (alba, anna, charles, eve, george, jane, michael), or a name your TTS server accepts
+  wake_word: null               # the word that starts listening in voice mode in the web UI
 
 media:
   image: null                   # provider/model for image generation
@@ -67,6 +68,11 @@ hooks: {}
 #   memory/MEMORY.md      what Jarvis learned
 #   skills/<name>/SKILL.md
 #   workflows/<name>.md   saved prompts, run with /<name>
+
+# telegram:                     # jarvis telegram setup writes this for you
+#   token: null                 # or set TELEGRAM_BOT_TOKEN
+#   allowed_users: []           # Telegram user ids that may use the bot; nobody else can
+#   cwd: ~/projects             # the folder new Telegram chats work in (default: your home folder)
 
 connectors: {}
   # files:

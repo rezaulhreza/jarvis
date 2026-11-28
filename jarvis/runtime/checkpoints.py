@@ -126,40 +126,72 @@ class Checkpoints:
     def drop(self, session_id: str) -> None:
         shutil.rmtree(self.folder(session_id), ignore_errors=True)
 
+    def since(self, session_id: str, moment: float) -> list[Path]:
+        """The records saved at or after ``moment``, newest first: the turns that a rewind removes."""
+        return [record for record in reversed(self.records(session_id)) if _saved_at(record) >= moment]
+
     def undo(self, session_id: str) -> dict[str, Any]:
         """Restore the files of the newest record, then remove the record."""
-        result: dict[str, Any] = {"restored": [], "deleted": [], "skipped": [], "message": ""}
         records = self.records(session_id)
         if not records:
-            result["message"] = f"There is no file change to undo in this chat. {LIMIT}"
-            return result
-        record = records[-1]
-        try:
-            files = json.loads(record.read_text(encoding="utf-8")).get("files") or []
-        except (OSError, ValueError):
-            files = []
-        changed_since = []
-        for entry in files:
-            path = Path(entry["path"])
-            if entry.get("skipped"):
-                result["skipped"].append({"path": str(path), "reason": entry["skipped"]})
-                continue
-            if "written" in entry and _digest(path) != entry["written"]:
-                changed_since.append(path.name)
+            return {"restored": [], "deleted": [], "skipped": [],
+                    "message": f"There is no file change to undo in this chat. {LIMIT}"}
+        return self._undo([records[-1]])
+
+    def undo_since(self, session_id: str, moment: float) -> dict[str, Any]:
+        """Restore the files of every record saved at or after ``moment``, newest first, and remove the records."""
+        records = self.since(session_id, moment)
+        if not records:
+            return {"restored": [], "deleted": [], "skipped": [],
+                    "message": f"Those messages changed no files that Jarvis tracks. {LIMIT}"}
+        return self._undo(records)
+
+    def discard_since(self, session_id: str, moment: float) -> None:
+        """Remove the records of turns that a rewind removed while the files stay as they are."""
+        for record in self.since(session_id, moment):
+            record.unlink(missing_ok=True)
+
+    def _undo(self, records: list[Path]) -> dict[str, Any]:
+        outcome: dict[str, tuple[str, str]] = {}  # path -> (restored | deleted | skipped, reason); the oldest state wins
+        changed_since: list[str] = []
+        for record in records:
             try:
-                if not entry.get("existed"):
-                    if path.exists():
-                        path.unlink()
-                        result["deleted"].append(str(path))
-                else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(entry.get("old", ""), encoding="utf-8", newline="")
-                    result["restored"].append(str(path))
-            except OSError as exc:
-                result["skipped"].append({"path": str(path), "reason": f"Could not restore it: {exc}"})
-        record.unlink(missing_ok=True)
+                files = json.loads(record.read_text(encoding="utf-8")).get("files") or []
+            except (OSError, ValueError):
+                files = []
+            for entry in files:
+                path = Path(entry["path"])
+                if entry.get("skipped"):
+                    outcome[str(path)] = ("skipped", entry["skipped"])
+                    continue
+                if "written" in entry and _digest(path) != entry["written"] and path.name not in changed_since:
+                    changed_since.append(path.name)
+                try:
+                    if not entry.get("existed"):
+                        if path.exists():
+                            path.unlink()
+                            outcome[str(path)] = ("deleted", "")
+                    else:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(entry.get("old", ""), encoding="utf-8", newline="")
+                        outcome[str(path)] = ("restored", "")
+                except OSError as exc:
+                    outcome[str(path)] = ("skipped", f"Could not restore it: {exc}")
+            record.unlink(missing_ok=True)
+        result: dict[str, Any] = {
+            "restored": [path for path, (kind, _) in outcome.items() if kind == "restored"],
+            "deleted": [path for path, (kind, _) in outcome.items() if kind == "deleted"],
+            "skipped": [{"path": path, "reason": reason} for path, (kind, reason) in outcome.items() if kind == "skipped"],
+        }
         result["message"] = _message(result, changed_since)
         return result
+
+
+def _saved_at(record: Path) -> float:
+    try:
+        return int(record.stem) / 1e9  # records are named by the time they were first saved
+    except ValueError:
+        return record.stat().st_mtime
 
 
 def _count(number: int, word: str) -> str:

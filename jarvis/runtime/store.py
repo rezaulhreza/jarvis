@@ -10,6 +10,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ..llm.pricing import totals
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, updated_at REAL NOT NULL,
@@ -22,6 +24,11 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id, id);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(body, session_id UNINDEXED, tokenize='porter unicode61');
 """
+
+
+# A rewound message stays in the table with this flag, so a mistaken rewind can be undone by hand.
+# Readers of the conversation leave such messages out; usage totals still count them, because the tokens were spent.
+_KEPT = "json_extract(meta, '$.rewound') IS NULL"
 
 
 def _plain_text(content: list[dict[str, Any]]) -> str:
@@ -62,7 +69,8 @@ class Store:
 
     def sessions(self, query: str = "", limit: int = 100, cwd: str | None = None) -> list[dict[str, Any]]:
         """The chats, newest first. ``cwd`` keeps only the chats that work in that folder."""
-        sql = ("SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count "
+        sql = ("SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND "
+               "json_extract(m.meta, '$.rewound') IS NULL) AS message_count "
                "FROM sessions s WHERE {where} ORDER BY s.updated_at DESC LIMIT ?")
         where: list[str] = ["1"]
         values: list[Any] = []
@@ -147,9 +155,26 @@ class Store:
 
     def messages(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._db.execute("SELECT * FROM messages WHERE session_id = ? ORDER BY id", (session_id,)).fetchall()
+            rows = self._db.execute(f"SELECT * FROM messages WHERE session_id = ? AND {_KEPT} ORDER BY id",
+                                    (session_id,)).fetchall()
         return [{"id": row["id"], "role": row["role"], "content": json.loads(row["content"]),
                  "meta": json.loads(row["meta"]), "created_at": row["created_at"]} for row in rows]
+
+    def rewind(self, session_id: str, from_id: int) -> int:
+        """Take this message and every later one out of the conversation. Returns how many left it.
+
+        The rows stay, marked ``rewound`` in their meta. Their search entries are removed.
+        """
+        with self._lock:
+            ids = [row["id"] for row in self._db.execute(
+                f"SELECT id FROM messages WHERE session_id = ? AND id >= ? AND {_KEPT}", (session_id, from_id)).fetchall()]
+            for message_id in ids:
+                self._db.execute("UPDATE messages SET meta = json_set(meta, '$.rewound', ?) WHERE id = ?",
+                                 (time.time(), message_id))
+                self._db.execute("DELETE FROM messages_fts WHERE rowid = ?", (message_id,))
+            self._db.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (time.time(), session_id))
+            self._db.commit()
+        return len(ids)
 
     def search(self, query: str, limit: int = 8, exclude_session: str | None = None) -> list[dict[str, Any]]:
         """Past messages that match, newest sessions first, with a short excerpt."""
@@ -169,20 +194,22 @@ class Store:
         """Tokens used through Jarvis, per provider and model, from the saved turns."""
         with self._lock:
             rows = self._db.execute("SELECT meta FROM messages WHERE role = 'assistant'").fetchall()
-        totals: dict[tuple[str, str], dict[str, Any]] = {}
+        groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for row in rows:
             meta = json.loads(row["meta"] or "{}")
-            usage = meta.get("usage") or {}
-            if not meta.get("provider"):
-                continue
-            entry = totals.setdefault((meta["provider"], meta.get("model") or ""), {
-                "provider": meta["provider"], "model": meta.get("model") or "", "turns": 0, "input": 0, "output": 0,
-                "cache_read": 0, "cache_write": 0, "cost_usd": 0.0})
-            entry["turns"] += 1
-            for key in ("input", "output", "cache_read", "cache_write"):
-                entry[key] += usage.get(key) or 0
-            entry["cost_usd"] += usage.get("cost_usd") or 0
-        return sorted(totals.values(), key=lambda entry: -(entry["input"] + entry["output"]))
+            if meta.get("provider"):
+                groups.setdefault((meta["provider"], meta.get("model") or ""), []).append(meta.get("usage") or {})
+        found = [{"provider": provider, "model": model, "turns": len(usages), **totals(usages)}
+                 for (provider, model), usages in groups.items()]
+        return sorted(found, key=lambda entry: -(entry["input"] + entry["output"]))
+
+    def session_totals(self, session_id: str) -> dict[str, Any]:
+        """Tokens and cost of one chat so far, from its saved turns."""
+        with self._lock:
+            rows = self._db.execute("SELECT meta FROM messages WHERE session_id = ? AND role = 'assistant'",
+                                    (session_id,)).fetchall()
+        usages = [(json.loads(row["meta"] or "{}").get("usage") or {}) for row in rows]
+        return totals([usage for usage in usages if usage])
 
     @staticmethod
     def _session(row: sqlite3.Row) -> dict[str, Any]:

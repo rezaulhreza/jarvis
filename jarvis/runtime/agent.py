@@ -19,7 +19,8 @@ from typing import Any
 
 from ..llm import ProviderError, Request, complete
 from ..llm.base import Provider
-from ..llm.convert import transcript
+from ..llm.convert import fit_images, transcript
+from ..llm.pricing import Meter, combine, shown_cost
 from ..llm.types import Approval, Block, ToolSpec
 from .checkpoints import TRACKED
 from .hooks import Hooks
@@ -218,6 +219,52 @@ class Agent:
             self.unmark_checkpoint(session_id, message_id)
         return result
 
+    def rewind_point(self, session_id: str, message_id: int) -> dict[str, Any]:
+        """The user message a rewind goes back to. Raises LookupError when it is not one of the user's messages."""
+        target = next((m for m in self.services.store.messages(session_id) if m["id"] == message_id), None)
+        if target is None or target["role"] != "user" or target["meta"].get("origin"):
+            raise LookupError("That is not one of your messages in this chat.")
+        return target
+
+    def rewind_has_files(self, session_id: str, message_id: int) -> bool:
+        """True when the turns a rewind to this message removes changed files that undo can put back."""
+        target = self.rewind_point(session_id, message_id)
+        return bool(self.services.checkpoints.since(session_id, target["created_at"]))
+
+    def rewind(self, session_id: str, message_id: int, restore_files: bool = True) -> dict[str, Any]:
+        """Go back to just before one of the user's messages: it and every later message leave the conversation.
+
+        The messages stay in the database, marked ``rewound``. With ``restore_files`` the checkpoints of the
+        removed turns are undone, newest first; without it they are dropped and the files stay as they are.
+        """
+        if self.active(session_id):
+            raise RuntimeError("Wait for the current turn to finish.")
+        store = self.services.store
+        session = store.session(session_id)
+        if session is None:
+            raise LookupError("No such chat.")
+        target = self.rewind_point(session_id, message_id)
+        files = None
+        if restore_files:
+            files = self.services.checkpoints.undo_since(session_id, target["created_at"])
+        else:
+            self.services.checkpoints.discard_since(session_id, target["created_at"])
+        removed = store.rewind(session_id, message_id)
+        state = {key: value for key, value in session["state"].items()
+                 if not key.startswith("provider:") and key != "context"}  # remote sessions hold the removed turns
+        compact = state.get("compact")
+        if compact and compact.get("upto", 0) >= message_id:
+            del state["compact"]  # the summary covers messages that are gone; the kept ones are sent in full
+        store.update_session(session_id, state=state)
+        text = "\n".join(b["text"] for b in target["content"] if b.get("type") == "text" and b.get("text"))
+        message = (f"Jarvis took {removed} message{'s' if removed != 1 else ''} out of this chat "
+                   "and put your message back to edit.")
+        if files is not None:
+            changed = len(files["restored"]) + len(files["deleted"])
+            message += (f" The files those turns changed are back as they were ({changed} file{'s' if changed != 1 else ''})."
+                        if changed else " No file needed putting back.")
+        return {"text": text, "content": target["content"], "removed": removed, "files": files, "message": message}
+
     def unmark_checkpoint(self, session_id: str, message_id: int) -> None:
         """Remove ``checkpoint`` from an assistant message whose checkpoint is gone."""
         store = self.services.store
@@ -350,7 +397,12 @@ class Turn:
         self._blocks: list[Block] = []
         self._text = ""
         self._thinking = ""
-        self._usage = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost_usd": 0.0}
+        # cost_usd and billing follow llm/pricing.py: a number only when every step had a known cost.
+        self._usage: dict[str, Any] = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0,
+                                       "cost_usd": None, "billing": None}
+        self._cost = 0.0
+        self._meter: Meter | None = None
+        self._metered: str | None = None  # the provider the meter bills
         self._context: dict[str, Any] = {}
         self._dirty = False
         self._streamed: list[int] = []  # blocks of this step that were built from the stream
@@ -471,6 +523,8 @@ class Turn:
             for future in [*self._approvals.values(), *self._questions.values()]:
                 if not future.done():
                     future.cancel()
+            if self._usage["billing"] is None:  # an API step that reported no usage, or no step at all
+                self._bill("unknown", None)
             try:
                 if self._blocks:
                     meta = {"provider": self.provider_id, "model": self.model,
@@ -479,10 +533,12 @@ class Turn:
                         meta["error"] = error
                     assistant_id = store.add_message(self.session_id, "assistant", self._blocks, meta)
                 self._mark_checkpoint(assistant_id)
-                if self._context:
-                    current = store.session(self.session_id)
-                    if current:
-                        store.update_session(self.session_id, state={**current["state"], "context": self._context})
+                current = store.session(self.session_id)
+                if current:
+                    # The chat's totals so far, so a reopened chat shows its running cost.
+                    extra = {"context": self._context} if self._context else {}
+                    store.update_session(self.session_id, state={**current["state"], **extra,
+                                                                 "totals": store.session_totals(self.session_id)})
             except Exception:
                 log.exception("could not save the turn")
             try:
@@ -518,6 +574,7 @@ class Turn:
                 history = self.agent.history(self.session_id, prune)
             provider = services.registry.get(self.provider_id)
             self._runs_tools = provider.runs_tools
+            self._load_meter()
             session = services.store.session(self.session_id) or {}
             cwd = session.get("cwd") or ""
             messages = await self._with_vision(provider, history)
@@ -748,16 +805,37 @@ class Turn:
             self._add_result(item["id"], ToolResult(message, True), origin=item.get("origin", "client"))
 
     def _add_result(self, tool_id: str, result: ToolResult, origin: str = "client", **extra: Any) -> None:
-        pictures = {"images": list(result.images)} if result.images else {}
+        kept, note = fit_images(result.images) if result.images else ([], "")
+        if note:  # the size rule for every picture, before it is stored or shown
+            result.output = f"{result.output}\n{note}" if result.output else note
+        pictures = {"images": kept} if kept else {}
         self._blocks.append({"type": "tool_result", "tool_use_id": tool_id, "output": result.output,
                              "is_error": result.is_error, "origin": origin, "meta": result.meta, **pictures, **extra})
         self._emit("tool.result", id=tool_id, output=result.output, is_error=result.is_error, meta=result.meta, **pictures)
 
-    def _count(self, data: dict[str, Any]) -> None:
+    def _load_meter(self) -> None:
+        """How this step's provider bills. A fallback route to another provider gets its own."""
+        if self._metered == self.provider_id:
+            return
+        meter = self.services.registry.meter(self.provider_id)
+        self._meter, self._metered = meter, self.provider_id
+        self._bill(meter.billing, 0.0)
+
+    def _bill(self, billing: str | None, cost: float | None) -> None:
+        self._usage["billing"] = combine(self._usage["billing"], billing)
+        self._cost += cost or 0.0
+        self._usage["cost_usd"] = shown_cost(self._usage["billing"], self._cost)
+
+    def _charge(self, data: dict[str, Any]) -> None:
+        """Add one usage event: its tokens and, through the meter, its cost."""
         for key in ("input", "output", "cache_read", "cache_write"):
             self._usage[key] += data.get(key) or 0
-        if data.get("cost_usd"):
-            self._usage["cost_usd"] += data["cost_usd"]
+        if self._meter is not None:
+            cost, billing = self._meter.charge(data)
+            self._bill(billing, cost)
+
+    def _count(self, data: dict[str, Any]) -> None:
+        self._charge(data)
         used = sum(data.get(key) or 0 for key in ("input", "output", "cache_read", "cache_write"))
         window = data.get("context_window") or self._context.get("window") or self._window_setting()
         self._context = {"used": used, "window": window}
@@ -1000,8 +1078,7 @@ class Turn:
                         blocks.append({"type": "tool_use", **event.data})
                         calls.append(event.data)
                     elif event.type == "usage":
-                        for key in ("input", "output", "cache_read", "cache_write"):
-                            self._usage[key] += event.get(key) or 0
+                        self._charge(event.data)  # a sub-agent's tokens cost the same as the turn's
                 if text:
                     blocks.append({"type": "text", "text": text})
                     report = text

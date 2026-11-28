@@ -63,6 +63,7 @@ COMMANDS = {
     "/persona": "Pick a persona",
     "/compact": "Summarise older messages to free context",
     "/undo": "Put back the last file changes Jarvis made",
+    "/rewind": "Go back to one of your earlier messages and edit it (or press Esc twice)",
     "/context": "Show context and token use",
     "/providers": "Show which providers are ready",
     "/usage": "Show subscription limits and tokens used",
@@ -74,6 +75,7 @@ COMMANDS = {
     "/project": "Open a project and start a new chat in it: /project, or /project <path>",
     "/copy": "Copy the last answer",
     "/theme": "Switch between dark and light",
+    "/voice": "Speak answers aloud, or stop speaking them (Ctrl+T dictates a message)",
     "/quit": "Leave Jarvis",
 }
 MODE_HELP = {"auto": "Edits and read-only commands run. Other commands ask first.",
@@ -419,7 +421,8 @@ class JarvisApp(App[None]):
     """
     BINDINGS = [Binding("escape", "stop", "Stop", show=False), Binding("ctrl+c", "interrupt", "Quit", show=False, priority=True),
                 Binding("ctrl+n", "new_chat", "New chat", show=False), Binding("ctrl+o", "pick_model", "Model", show=False),
-                Binding("ctrl+r", "resume", "Chats", show=False)]
+                Binding("ctrl+r", "resume", "Chats", show=False),
+                Binding("ctrl+t", "dictate", "Dictate", show=False, priority=True)]
     ENABLE_COMMAND_PALETTE = False
     TITLE = "Jarvis"
 
@@ -444,7 +447,13 @@ class JarvisApp(App[None]):
         self._started = 0.0
         self._last_answer = ""
         self._last_interrupt = 0.0
+        self._last_escape = 0.0  # Esc twice on an empty message box opens /rewind
         self._route: tuple[str, str] | None = None
+        self._dictation = ""  # "listening" or "transcribing" while Ctrl+T dictation runs
+        self._recorder: Any = None
+        self._spoken: Any = None  # speaks the answer sentence by sentence while /voice is on
+        self.recorder_factory: Any = None  # tests replace the microphone and the speakers
+        self.player_factory: Any = None
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="transcript")
@@ -480,7 +489,7 @@ class JarvisApp(App[None]):
         await self.add(Static(markup(
             f"[bold]Jarvis[/] [dim]{__version__} ·[/] [bold]{escape(project['name'])}[/]"
             f"[dim]{branch} · {escape(short_path(self.cwd))}[/]\n"
-            "[dim]Enter sends · Ctrl+J new line · / commands · Esc stops · Ctrl+O model · Ctrl+R chats[/]")))
+            "[dim]Enter sends · Ctrl+J new line · / commands · Esc stops · Ctrl+O model · Ctrl+R chats · Ctrl+T dictates[/]")))
 
     async def find_route(self) -> None:
         try:
@@ -609,6 +618,8 @@ class JarvisApp(App[None]):
                 self._stream = Markdown.get_stream(self._answer)
                 self._last_answer = ""
             self._last_answer += event["text"]
+            if self._spoken is not None:
+                self._spoken.feed(event["text"])
             await self._stream.write(event["text"])
         elif kind == "thinking.delta":
             await self.end_answer()
@@ -670,6 +681,8 @@ class JarvisApp(App[None]):
             await self.add(Note(event["text"], event["level"]))
         elif kind == "turn.end":
             await self.end_answer()
+            if self._spoken is not None:
+                self._spoken.stop() if event["reason"] == "cancelled" else self._spoken.finish()
             await self.end_thinking()
             for card in self.tools.values():
                 if card.state == "waiting":
@@ -725,6 +738,9 @@ class JarvisApp(App[None]):
             left = f"[$primary]{spinner}[/] {busy} · {escape(left)}"
         else:
             left = escape(left)
+        if self._dictation:
+            doing = "listening · ctrl+t stops" if self._dictation == "listening" else "transcribing"
+            left = f"[$primary]●[/] {doing} · {left}"
         status = self.query("#status")
         if status:  # the timer can fire once more while the app closes
             status.first(Static).update(markup(left))
@@ -736,10 +752,11 @@ class JarvisApp(App[None]):
         argument = argument.strip()
         handlers = {"/help": self.cmd_help, "/new": self.action_new_chat, "/resume": self.action_resume,
                     "/model": self.action_pick_model, "/mode": self.cmd_mode, "/effort": self.cmd_effort,
-                    "/persona": self.cmd_persona, "/compact": self.cmd_compact, "/undo": self.cmd_undo, "/context": self.cmd_context,
+                    "/persona": self.cmd_persona, "/compact": self.cmd_compact, "/undo": self.cmd_undo, "/rewind": self.cmd_rewind,
+                    "/context": self.cmd_context,
                     "/providers": self.cmd_providers, "/memory": self.cmd_memory, "/copy": self.cmd_copy,
                     "/theme": self.cmd_theme, "/quit": self.cmd_quit, "/exit": self.cmd_quit, "/usage": self.cmd_usage,
-                    "/side": self.cmd_side}
+                    "/side": self.cmd_side, "/voice": self.cmd_voice}
         if name == "/cwd":
             await self.cmd_cwd(argument)
         elif name == "/project":
@@ -760,6 +777,7 @@ class JarvisApp(App[None]):
     async def cmd_help(self) -> None:
         lines = "\n".join(f"[bold]{name:<11}[/] [dim]{about}[/]" for name, about in COMMANDS.items())
         keys = ("[dim]Enter sends · Ctrl+J new line · Tab completes a command · Up recalls · Esc stops a turn\n"
+                "Ctrl+T dictates a message: speak, then pause or press Ctrl+T again\n"
                 "On a tool call: y allow · a always · n deny · Enter opens the output[/]")
         await self.add(Static(markup(f"{lines}\n\n{keys}")))
 
@@ -860,6 +878,51 @@ class JarvisApp(App[None]):
         await self.add(Note(result["message"]))
         for line in lines:
             await self.add(Note(line))
+
+    async def cmd_rewind(self) -> None:
+        """Pick one of your earlier messages, go back to just before it, and get its text back to edit."""
+        if self.busy():
+            return
+        messages = [m for m in self.services.store.messages(self.session_id) if m["role"] == "user"
+                    and not m["meta"].get("origin")] if self.session_id else []
+        if not messages:
+            await self.add(Note("There is no earlier message of yours to go back to."))
+            return
+        rows = []
+        for message in reversed(messages):
+            text = " ".join(" ".join(b["text"] for b in message["content"] if b["type"] == "text").split())
+            rows.append((text[:80] or "[attachment]", message["id"], time.strftime("%H:%M", time.localtime(message["created_at"]))))
+        self.push_screen(Picker("Go back to before this message", rows), self._rewind_picked)
+
+    def _rewind_picked(self, message_id: int | None) -> None:
+        if message_id is None or not self.session_id:
+            return
+        if not self.agent.rewind_has_files(self.session_id, message_id):
+            self.run_worker(self._rewind(message_id, False), exclusive=False)
+            return
+        rows = [("Put the files back as well", True, "undo the file changes of those turns"),
+                ("Keep the files as they are", False, "")]
+
+        def chosen(choice: bool | None) -> None:
+            if choice is not None:
+                self.run_worker(self._rewind(message_id, choice), exclusive=False)
+
+        self.push_screen(Picker("Those turns changed files", rows), chosen)
+
+    async def _rewind(self, message_id: int, restore_files: bool) -> None:
+        assert self.session_id
+        try:
+            result = self.agent.rewind(self.session_id, message_id, restore_files)
+        except (RuntimeError, LookupError) as exc:
+            await self.add(Note(str(exc), "warning"))
+            return
+        await self.open_session(self.session_id)
+        await self.add(Note(result["message"]))
+        if result["files"] and (result["files"]["skipped"] or "changed again" in result["files"]["message"]):
+            await self.add(Note(result["files"]["message"], "warning"))
+        self.composer.load_text(result["text"])
+        self.composer.move_cursor(self.composer.document.end)
+        self.composer.focus()
 
     async def cmd_context(self) -> None:
         used, window = self._ctx.get("used"), self._ctx.get("window")
@@ -1002,11 +1065,102 @@ class JarvisApp(App[None]):
             return True
         return False
 
+    # --- voice ---------------------------------------------------------
+
+    def _voice_problem(self, what: str) -> str:
+        from ..runtime import local_voice, media
+        engine = media.voice_engine(self.services.registry, what)
+        if engine == "local":
+            return local_voice.not_ready_message(what)
+        if engine is None:
+            return media.NO_STT if what == "stt" else media.NO_TTS
+        return f"Jarvis does not know the provider in voice.{what}. Run `jarvis voice status` to see what is set."
+
+    def action_dictate(self) -> None:
+        """Ctrl+T starts dictation. Pressed again while Jarvis listens, it stops and transcribes."""
+        if self._dictation == "listening" and self._recorder is not None:
+            self._recorder.stop()
+        elif not self._dictation:
+            self.run_worker(self.dictate(), exclusive=False)
+
+    async def dictate(self) -> None:
+        """Record until the speaker pauses, transcribe, and put the words in the message box to edit or send."""
+        from ..runtime import local_voice, media
+        if not media.capabilities(self.services.registry)["stt"]:
+            await self.add(Note(self._voice_problem("stt"), "warning"))
+            return
+        if self._spoken is not None:
+            self._spoken.stop()  # do not record Jarvis's own voice
+        self._recorder = (self.recorder_factory or local_voice.Recorder)()
+        self._dictation = "listening"
+        self.refresh_status()
+        try:
+            pcm = await self._recorder.record()
+            if not pcm:
+                await self.add(Note("Jarvis heard nothing. Press Ctrl+T and speak."))
+                return
+            self._dictation = "transcribing"
+            self.refresh_status()
+            text = await media.transcribe(self.services.registry, local_voice.wav_bytes(pcm, self._recorder.rate),
+                                          "speech.wav", "audio/wav")
+        except (local_voice.VoiceError, media.MediaError) as exc:
+            await self.add(Note(str(exc), "error"))
+            return
+        finally:
+            self._dictation, self._recorder = "", None
+            self.refresh_status()
+        if not text.strip():
+            await self.add(Note("Jarvis could not make out any words. Try again closer to the microphone."))
+            return
+        before = self.composer.text.rstrip()
+        self.composer.load_text(f"{before} {text.strip()}" if before else text.strip())
+        self.composer.move_cursor(self.composer.document.end)
+        self.composer.focus()
+
+    async def cmd_voice(self) -> None:
+        """Turn spoken answers on or off."""
+        from ..runtime import local_voice, media
+        if self._spoken is not None:
+            self._spoken.close()
+            self._spoken = None
+            await self.add(Note("Jarvis no longer speaks its answers."))
+            return
+        if not media.capabilities(self.services.registry)["tts"]:
+            await self.add(Note(self._voice_problem("tts"), "warning"))
+            return
+        registry = self.services.registry
+
+        async def synthesize(text: str) -> bytes:
+            try:
+                return local_voice.to_pcm(b"".join([chunk async for chunk in media.speak(registry, text)]))
+            except media.MediaError as exc:
+                raise local_voice.VoiceError(str(exc)) from exc
+
+        def failed(message: str) -> None:
+            self.run_worker(self.add(Note(message, "error")), exclusive=False)
+
+        player = self.player_factory() if self.player_factory else None
+        self._spoken = local_voice.SpokenAnswers(synthesize, player, failed)
+        await self.add(Note("Jarvis speaks its answers now. Esc silences it, and /voice turns it off."))
+
     def action_stop(self) -> None:
+        if self._spoken is not None and self._spoken.player.playing:
+            self._spoken.stop()
+            if not (self.turn and not self.turn.done):
+                return
         if self.turn and not self.turn.done:
             self.queued.clear()
             self.steering.clear()
             self.turn.cancel()
+            return
+        if self.composer.text.strip():
+            return
+        now = time.monotonic()
+        if now - self._last_escape < 0.8:
+            self._last_escape = 0.0
+            self.run_worker(self.cmd_rewind(), exclusive=False)
+        else:
+            self._last_escape = now
 
     def action_interrupt(self) -> None:
         """Ctrl+C stops a running turn; pressed twice within two seconds it quits."""
@@ -1025,6 +1179,10 @@ class JarvisApp(App[None]):
         self._last_interrupt = now
 
     async def on_unmount(self) -> None:
+        if self._recorder is not None:
+            self._recorder.stop()
+        if self._spoken is not None:
+            self._spoken.close()
         if self.turn and not self.turn.done:
             self.turn.cancel()
             await self.turn.wait()

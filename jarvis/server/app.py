@@ -33,7 +33,7 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _PRIVATE_READS = ("/api/fs/", "/api/projects")
 _IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 _MAX_UPLOAD = 25 * 1024 * 1024
-_SECTIONS = {"voice": ("stt", "tts", "voice"), "media": ("image",), "knowledge": ("embeddings",),
+_SECTIONS = {"voice": ("stt", "tts", "voice", "wake_word"), "media": ("image",), "knowledge": ("embeddings",),
              "web": ("searxng_url", "firecrawl_url", "firecrawl_api_key")}
 _SECRET_FIELDS = {"firecrawl_api_key"}
 _ROUTE_FIELDS = {"stt", "tts", "image", "embeddings"}  # section fields that name a provider/model route
@@ -45,6 +45,70 @@ def web_dist() -> Path | None:
         if (candidate / "index.html").exists():
             return candidate
     return None
+
+
+_PREVIEW_MAX = 15 * 1024 * 1024
+_PREVIEW_TYPES = _IMAGE_TYPES | {"application/pdf"}
+
+
+def _preview(session: dict[str, Any] | None, path: str, messages: list[dict[str, Any]]) -> tuple[Path, str] | None:
+    """The file and its content type when a chat may show it, else None.
+
+    The file must be inside the chat's folder, or the chat must name the exact path in a message, a tool call
+    or a tool result. It must be an image, a PDF or text (served as plain text, so it never runs as a page).
+    """
+    if session is None or not path or "\0" in path:
+        return None
+    folder = session.get("cwd") or ""
+    given = Path(path).expanduser()
+    if not given.is_absolute():
+        if not folder:
+            return None
+        given = Path(folder) / given
+    try:
+        target = given.resolve(strict=True)  # follows links, so a link cannot lead out of the folder
+        inside = bool(folder) and target.is_relative_to(Path(folder).resolve())
+        if not inside and not (Path(path).expanduser().is_absolute() and _mentioned(path, messages)):
+            return None
+        if not target.is_file() or target.stat().st_size > _PREVIEW_MAX:
+            return None
+        media_type = mimetypes.guess_type(target.name)[0] or ""
+        if media_type in _PREVIEW_TYPES:
+            return target, media_type
+        with target.open("rb") as handle:
+            head = handle.read(8192)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if b"\0" in head:
+        return None  # a binary file
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        if exc.start < len(head) - 4:  # only a character cut at the end of the sample is allowed
+            return None
+    return target, "text/plain; charset=utf-8"
+
+
+def _mentioned(path: str, messages: list[dict[str, Any]]) -> bool:
+    """True when the exact path appears in a stored message: its text, a tool call's input or a tool result."""
+    def strings(value: Any):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from strings(item)
+
+    for message in messages:
+        for block in message.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            fields = [block.get("text"), block.get("input"), block.get("output")]
+            if any(path in text for text in strings(fields)):
+                return True
+    return False
 
 
 def _origin_allowed(origin: str | None, host: str | None) -> bool:
@@ -140,8 +204,8 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             raise HTTPException(404, "Unknown settings section.")
         current = services.settings.section(section)
         for key in _SECTIONS[section]:
-            if key in body and key in _ROUTE_FIELDS:
-                _check_route(services, key, body[key])
+            if key in body and key in _ROUTE_FIELDS and not (section == "voice" and body[key] == "local"):
+                _check_route(services, key, body[key])  # voice.stt and voice.tts may also be "local", the built-in voice
         for key in _SECTIONS[section]:
             if key in body:
                 if body[key] in (None, ""):
@@ -209,6 +273,21 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             raise HTTPException(404, "No such chat.")
         return {"session": _public_session(found, agent), "messages": services.store.messages(session_id)}
 
+    @app.get("/api/sessions/{session_id}/file")
+    async def session_file(session_id: str, path: str, request: Request):
+        """Preview a file the chat works with: an image, a PDF or plain text. Every refusal is the same 404."""
+        if not _origin_allowed(request.headers.get("origin"), request.headers.get("host")) \
+                or request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse({"detail": "Requests from other sites are not allowed."}, status_code=403)
+        found = services.store.session(session_id)
+        served = _preview(found, path, services.store.messages(session_id) if found else [])
+        if served is None:
+            raise HTTPException(404, "No such file.")
+        target, media_type = served
+        return FileResponse(target, media_type=media_type,
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                                     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+
     @app.patch("/api/sessions/{session_id}")
     async def rename_session(session_id: str, body: dict[str, Any]):
         if services.store.session(session_id) is None:
@@ -258,6 +337,24 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             return agent.undo(session_id)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/sessions/{session_id}/rewind")
+    async def rewind(session_id: str, body: dict[str, Any]):
+        """Go back to just before one of the user's messages. "Try again" is a rewind followed by a send."""
+        if services.store.session(session_id) is None:
+            raise HTTPException(404, "No such chat.")
+        message_id = body.get("message_id")
+        if not isinstance(message_id, int) or isinstance(message_id, bool):
+            raise HTTPException(400, "message_id must be the id of one of your messages.")
+        restore = body.get("restore_files", True)
+        if not isinstance(restore, bool):
+            raise HTTPException(400, "restore_files must be true or false.")
+        try:
+            return agent.rewind(session_id, message_id, restore)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
 
     @app.post("/api/sessions/{session_id}/compact")
     async def compact(session_id: str):
@@ -499,7 +596,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             async for chunk in stream:
                 yield chunk
 
-        return StreamingResponse(audio(), media_type="audio/mpeg")
+        return StreamingResponse(audio(), media_type=media.speech_type(services.registry))
 
     # --- live turns ------------------------------------------------------------
 
@@ -666,6 +763,8 @@ def _public_session(session: dict[str, Any] | None, agent: Agent | None = None) 
             "created_at": session.get("created_at"), "updated_at": session.get("updated_at"),
             "context": state.get("context"), "compacted": bool(state.get("compact")), "todos": state.get("todos") or [],
             "goal": state.get("goal"), "side_of": state.get("side_of"), "side": state.get("side"),
+            # Tokens and cost so far (llm/pricing.py totals), saved after each turn. None before the first one.
+            "totals": state.get("totals"),
             "busy": bool(agent and session.get("id") and agent.active(session["id"]))}
 
 

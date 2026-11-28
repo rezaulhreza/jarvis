@@ -19,7 +19,7 @@ from ..runtime.tools import child_env, find_program
 from . import types as ev
 from .base import Provider
 from .catalog import flag
-from .convert import images, transcript, user_text
+from .convert import images, picture, transcript, user_text
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 _TOOLS = ["Read", "Glob", "Grep", "Bash", "Edit", "Write", "WebSearch", "WebFetch", "Agent"]
@@ -195,10 +195,13 @@ class ClaudeCodeProvider(Provider):
                 elif isinstance(message, UserMessage):
                     if message.parent_tool_use_id or not isinstance(message.content, list):
                         continue
-                    for item in message.content:
-                        if isinstance(item, ToolResultBlock):
-                            yield ev.tool_result(item.tool_use_id, _result_text(item.content),
-                                                 bool(item.is_error), origin="provider")
+                    results = [item for item in message.content if isinstance(item, ToolResultBlock)]
+                    for item in results:
+                        text, pictures = _result_parts(item.content)
+                        if not pictures and len(results) == 1:
+                            pictures = _pictures_from_tool_result(message.tool_use_result)
+                        yield ev.tool_result(item.tool_use_id, text, bool(item.is_error), origin="provider",
+                                             images=pictures)
                 elif isinstance(message, SystemMessage):
                     if message.subtype == "init" and message.data.get("session_id"):
                         # Saved at once, so a stopped turn can still be resumed.
@@ -323,16 +326,35 @@ async def _as_stream(content: list[dict[str, Any]]):
     yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None}
 
 
-def _result_text(content: Any) -> str:
+def _result_parts(content: Any) -> tuple[str, list[dict[str, str]]]:
+    """The text and the pictures of a tool result. Claude Code sends the Messages API form:
+    ``{"type": "image", "source": {"type": "base64", "media_type", "data"}}``."""
     if content is None:
-        return ""
+        return "", []
     if isinstance(content, str):
-        return content
-    parts = []
+        return content, []
+    parts: list[str] = []
+    pictures: list[dict[str, str]] = []
     for item in content:
-        if isinstance(item, dict):
-            parts.append(item.get("text") or (f"[{item.get('type', 'content')}]" if item.get("type") != "text" else ""))
-    return "\n".join(p for p in parts if p)
+        if not isinstance(item, dict):
+            continue
+        source = item.get("source") if isinstance(item.get("source"), dict) else {}
+        found = picture(source.get("media_type"), source.get("data")) if item.get("type") == "image" else None
+        if found:
+            pictures.append(found)
+        elif item.get("type") == "text":
+            parts.append(item.get("text") or "")
+        else:
+            parts.append(f"[{item.get('type', 'content')}]")
+    return "\n".join(p for p in parts if p), pictures
+
+
+def _pictures_from_tool_result(value: Any) -> list[dict[str, str]]:
+    """Claude Code's own record of a Read of an image: ``{"type": "image", "file": {"base64", "type"}}``."""
+    if not isinstance(value, dict) or value.get("type") != "image" or not isinstance(value.get("file"), dict):
+        return []
+    found = picture(value["file"].get("type"), value["file"].get("base64"))
+    return [found] if found else []
 
 
 def _host_tools(tools: list[Any], cwd: str) -> Any:

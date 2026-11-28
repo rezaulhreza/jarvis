@@ -20,7 +20,7 @@ from typing import Any
 from ..runtime.tools import find_program, kill_tree, own_group
 from . import types as ev
 from .base import Provider
-from .convert import images, transcript, user_text
+from .convert import images, picture, transcript, user_text
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 PROTOCOL_VERSION = 1
@@ -327,6 +327,9 @@ class _Turn:
             return events
         if update.get("kind"):
             tool["kind"] = update["kind"]
+        pictures = _tool_images(update)
+        if pictures:
+            tool["images"] = pictures
         text = _tool_text(update)
         if text is not None and text != tool["text"]:
             if text.startswith(tool["text"]):
@@ -338,7 +341,7 @@ class _Turn:
             output = tool["text"]
             if not output and update.get("rawOutput") is not None:
                 output = _short_json(update["rawOutput"])
-            events.append(ev.tool_result(tool_id, output, status == "failed", origin="provider"))
+            events.append(ev.tool_result(tool_id, output, status == "failed", origin="provider", images=tool["images"]))
         return events
 
     def _announce(self, update: dict[str, Any]) -> list[Event]:
@@ -354,7 +357,7 @@ class _Turn:
         locations = [item.get("path") for item in update.get("locations") or [] if isinstance(item, dict) and item.get("path")]
         if locations and "path" not in arguments:
             arguments = {**arguments, "paths": locations}
-        self.tools[tool_id] = {"name": name, "kind": update.get("kind") or "other", "text": "", "done": False}
+        self.tools[tool_id] = {"name": name, "kind": update.get("kind") or "other", "text": "", "done": False, "images": []}
         return [ev.tool_start(tool_id, name, "provider"),
                 ev.tool_call(tool_id, name, arguments, origin="provider", kind=update.get("kind") or "other",
                              title=title)]
@@ -364,7 +367,8 @@ class _Turn:
         for tool_id, tool in self.tools.items():
             if not tool["done"]:
                 tool["done"] = True
-                events.append(ev.tool_result(tool_id, tool["text"] or "The agent gave no result.", False, origin="provider"))
+                events.append(ev.tool_result(tool_id, tool["text"] or "The agent gave no result.", False, origin="provider",
+                                             images=tool["images"]))
         return events
 
     def _plan(self, entries: list[Any]) -> list[Event]:
@@ -458,6 +462,18 @@ def _content_text(content: Any) -> str:
         if content.get("type") == "resource_link":
             return str(content.get("uri") or "")
     return ""
+
+
+def _tool_images(update: dict[str, Any]) -> list[dict[str, str]]:
+    """The image content blocks of a tool call: ``{"type": "content", "content": {"type": "image", "data", "mimeType"}}``."""
+    found = []
+    for item in update.get("content") or []:
+        inner = item.get("content") if isinstance(item, dict) and item.get("type") == "content" else None
+        if isinstance(inner, dict) and inner.get("type") == "image":
+            image = picture(inner.get("mimeType"), inner.get("data"))
+            if image:
+                found.append(image)
+    return found
 
 
 def _tool_text(update: dict[str, Any]) -> str | None:

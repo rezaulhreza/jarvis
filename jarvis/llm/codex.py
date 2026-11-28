@@ -18,7 +18,8 @@ from ..runtime.tools import child_env, find_program, kill_tree, own_group
 from . import types as ev
 from .base import Provider
 from .catalog import flag
-from .convert import images, transcript, user_text
+from .convert import images, picture_from_file, transcript, user_text
+from .convert import picture as as_picture
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 _VERSION = "1.0.0"
@@ -353,14 +354,24 @@ def _item_completed(item: dict[str, Any]) -> list[Event]:
                                status in ("failed", "declined"), origin="provider")]
     if kind == "mcpToolCall":
         error = item.get("error")
-        text = json.dumps(error or item.get("result") or {}, ensure_ascii=False)[:8000]
-        return [ev.tool_result(item_id, text, bool(error), origin="provider")]
+        result = item.get("result") if isinstance(item.get("result"), dict) else {}
+        pictures = [found for part in result.get("content") or [] if isinstance(part, dict) and part.get("type") == "image"
+                    for found in [as_picture(part.get("mimeType"), part.get("data"))] if found]
+        if pictures:  # the pictures travel as images, not as base64 inside the text
+            result = {**result, "content": [p for p in result.get("content") or [] if not (isinstance(p, dict) and p.get("type") == "image")]}
+        text = json.dumps(error or result or {}, ensure_ascii=False)[:8000]
+        return [ev.tool_result(item_id, text, bool(error), origin="provider", images=pictures)]
     if kind == "webSearch":
         return [ev.tool_result(item_id, "", False, origin="provider")]
     if kind == "imageGeneration":
         path = item.get("savedPath")
+        found = picture_from_file(path) if path else None
         return [ev.tool_result(item_id, path or "No image", not path, origin="provider",
-                               meta={"image_path": path} if path else {})]
+                               meta={"image_path": path} if path else {}, images=[found] if found else [])]
+    if kind == "imageView":
+        found = picture_from_file(item.get("path"))
+        return [ev.tool_result(item_id, str(item.get("path") or ""), found is None, origin="provider",
+                               images=[found] if found else [])]
     return [ev.tool_result(item_id, str(item.get("status") or "done"), False, origin="provider")]
 
 
@@ -382,6 +393,8 @@ def _describe(item: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         return "web_search", {"query": item.get("query", "")}
     if kind == "imageGeneration":
         return "image_generation", {"prompt": item.get("revisedPrompt") or ""}
+    if kind == "imageView":
+        return "view_image", {"path": item.get("path") or ""}
     if kind in ("dynamicToolCall", "collabAgentToolCall"):
         arguments = item.get("arguments")
         return str(item.get("tool") or kind), arguments if isinstance(arguments, dict) else {}

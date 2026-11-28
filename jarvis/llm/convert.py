@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import io
 import json
+import mimetypes
 import re
+from pathlib import Path
 from typing import Any
 
 from .types import Block, Message
@@ -72,7 +77,66 @@ def images(message: Message) -> list[Block]:
 
 KEEP_TOOL_IMAGES = 3  # tool results whose pictures are still sent; older ones become a line of text
 IMAGE_LEFT_OUT = "[screenshot left out]"
-IMAGE_CAPTION = "The screenshots that the tool results above returned, in the same order."
+IMAGE_CAPTION = "The images that the tool results above returned, in the same order."
+MAX_IMAGE = 4 * 1024 * 1024  # base64 characters (about 3 MB of image) kept in a chat record per picture
+MAX_IMAGE_FILE = 20 * 1024 * 1024  # larger files are not read at all
+_SCALE_TO = 2048  # long edge of a picture that is scaled down to fit MAX_IMAGE
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+
+
+def picture(media_type: Any, data: Any) -> dict[str, str] | None:
+    """A picture in the one shape Jarvis uses, or None when it is not a usable base64 image."""
+    if not isinstance(data, str) or not data or not isinstance(media_type, str) or not media_type.startswith("image/"):
+        return None
+    return {"media_type": media_type, "data": data}
+
+
+def picture_from_file(path: Any) -> dict[str, str] | None:
+    """Read an image file that a provider's own tool showed or made. None when it is missing or not an image."""
+    try:
+        file = Path(str(path)).expanduser()
+        media_type = mimetypes.guess_type(file.name)[0]
+        if media_type not in IMAGE_TYPES or not file.is_file() or file.stat().st_size > MAX_IMAGE_FILE:
+            return None
+        return picture(media_type, base64.b64encode(file.read_bytes()).decode())
+    except (OSError, ValueError):
+        return None
+
+
+def fit_images(pictures: list[dict[str, Any]]) -> tuple[list[dict[str, str]], str]:
+    """The size rule for every picture in a chat record. A large picture is scaled down when Pillow is
+    installed, else left out. Returns the pictures to keep and a note for the ones left out."""
+    kept: list[dict[str, str]] = []
+    dropped = 0
+    for item in pictures:
+        clean = picture(item.get("media_type"), item.get("data")) if isinstance(item, dict) else None
+        if clean is None:
+            continue
+        if len(clean["data"]) > MAX_IMAGE:
+            clean = _scaled(clean)
+        if clean is None:
+            dropped += 1
+        else:
+            kept.append(clean)
+    if not dropped:
+        return kept, ""
+    return kept, f"[{dropped} image{'s were' if dropped > 1 else ' was'} left out because {'they are' if dropped > 1 else 'it is'} too large.]"
+
+
+def _scaled(item: dict[str, str]) -> dict[str, str] | None:
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        image = Image.open(io.BytesIO(base64.b64decode(item["data"], validate=False)))
+        image.thumbnail((_SCALE_TO, _SCALE_TO))
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, "JPEG", quality=80)
+    except (OSError, ValueError, binascii.Error, Image.DecompressionBombError):
+        return None
+    data = base64.b64encode(buffer.getvalue()).decode()
+    return {"media_type": "image/jpeg", "data": data} if len(data) <= MAX_IMAGE else None
 
 
 def limit_tool_images(messages: list[Message], keep: int = KEEP_TOOL_IMAGES) -> list[Message]:
