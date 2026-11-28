@@ -763,6 +763,108 @@ def calendar_setup():
     click.echo(f"\nThe full guide: {_CALENDAR_GUIDE}")
 
 
+@main.group()
+def telegram():
+    """Use Jarvis from Telegram. Only the people on the allow list can use the bot."""
+
+
+def _telegram_allow(services, user_id: int) -> None:
+    section = services.settings.section("telegram")
+    users = [int(item) for item in section.get("allowed_users") or [] if str(item).strip().lstrip("-").isdigit()]
+    if user_id not in users:
+        users.append(user_id)
+    section["allowed_users"] = users
+    services.settings.set_section("telegram", section)
+
+
+@telegram.command("run")
+def telegram_run():
+    """Run the bot in the foreground. Press Ctrl+C to stop it."""
+    from .integrations import telegram as bot
+    services = _services()
+    token = bot.bot_token(services.settings)
+    if not token:
+        raise click.ClickException("There is no bot token yet. Run: jarvis telegram setup")
+    if not bot.allowed_users(services.settings.section("telegram")):
+        click.secho("Nobody is on the allow list yet, so the bot only tells each person their id. "
+                    "Add yourself with: jarvis telegram setup", fg="yellow")
+
+    def ready(me):
+        click.echo(f"@{me.get('username')} is running. Press Ctrl+C to stop it.")
+
+    try:
+        _run(bot.serve(services, token, ready))
+    except KeyboardInterrupt:
+        click.echo("Stopped.")
+    except bot.TelegramError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@telegram.command("setup")
+def telegram_setup():
+    """Connect a bot and put your own Telegram account on the allow list."""
+    from .integrations import telegram as bot
+    services = _services()
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if token:
+        click.echo("Jarvis uses the token in TELEGRAM_BOT_TOKEN.")
+    else:
+        click.echo("1. In Telegram, open a chat with @BotFather.\n"
+                   "2. Send /newbot and follow the steps. BotFather then sends you a token.")
+        token = click.prompt("Paste the token here (it stays hidden)", hide_input=True).strip()
+    try:
+        me = _run(bot.check_token(token))
+    except bot.TelegramError as exc:
+        raise click.ClickException(f"Telegram did not accept that token. {exc}") from exc
+    if not os.environ.get("TELEGRAM_BOT_TOKEN"):
+        section = services.settings.section("telegram")
+        section["token"] = token
+        services.settings.set_section("telegram", section)
+        click.echo(f"Saved the token in {services.settings.path}.")
+    click.echo(f"Now send any message to @{me.get('username')} from your own Telegram account. Jarvis waits two minutes.")
+    try:
+        sender = _run(bot.wait_for_sender(token, 120))
+    except bot.TelegramError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if not sender:
+        click.echo("No message arrived. Run this command again, or add an id with: jarvis telegram allow <id>")
+        sys.exit(1)
+    name = " ".join(part for part in (sender.get("first_name"), sender.get("last_name")) if part) or "this person"
+    if click.confirm(f"The message came from {name}, Telegram user id {sender['id']}. Allow this person to use the bot?",
+                     default=True):
+        _telegram_allow(services, int(sender["id"]))
+        click.echo("Done. Start the bot with: jarvis telegram run")
+    else:
+        click.echo("Nobody was added. Add an id later with: jarvis telegram allow <id>")
+
+
+@telegram.command("allow")
+@click.argument("user_id", type=int)
+def telegram_allow(user_id):
+    """Put a Telegram user id on the allow list. The bot shows a stranger their id."""
+    _telegram_allow(_services(), user_id)
+    click.echo(f"Telegram user {user_id} can now use the bot. Restart the bot if it is running.")
+
+
+@telegram.command("status")
+def telegram_status():
+    """Show whether a token is set, who is allowed, and whether Telegram accepts the token."""
+    from .integrations import telegram as bot
+    services = _services()
+    token = bot.bot_token(services.settings)
+    source = "TELEGRAM_BOT_TOKEN" if os.environ.get("TELEGRAM_BOT_TOKEN") else "the settings file"
+    click.echo(f"A token is set in {source}." if token else "There is no token. Run: jarvis telegram setup")
+    users = sorted(bot.allowed_users(services.settings.section("telegram")))
+    click.echo(f"These Telegram users can use the bot: {', '.join(map(str, users))}." if users
+               else "Nobody is on the allow list.")
+    if token:
+        try:
+            me = _run(bot.check_token(token))
+            click.echo(f"Telegram accepts the token. The bot is @{me.get('username')}.")
+        except bot.TelegramError as exc:
+            click.secho(f"Telegram does not accept the token. {exc}", fg="red")
+
+
 @main.command()
 def memory():
     """Show what Jarvis remembers. The files are plain Markdown you can edit."""
