@@ -163,3 +163,9 @@ export function modelName(providers: { id: string; label: string; kind: string }
 export function count(number: number, word: string): string {
   return `${number} ${word}${number === 1 ? '' : 's'}`
 }
+
+/** "owner/repo #12" for a pull request link. */
+export function pullRequestName(url: string): string {
+  const [owner, repo, , number] = url.split('/').slice(3)
+  return `${owner}/${repo} #${number}`
+}

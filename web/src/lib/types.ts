@@ -58,7 +58,17 @@ export interface Session {
   side_of?: string | null // on a side chat: the chat it was copied from
   side?: string | null // on a chat: its one side chat
   totals?: Usage | null // tokens and cost of the whole chat so far; null before the first answer
+  pinned?: boolean
+  unread?: boolean // the user marked it as unread
+  archived?: boolean
+  section_id?: string | null // the user's own section of the chat list
+  pull_requests?: string[] // links found in the chat's messages and tool output
 }
+
+/** A section the user made in the chat list. */
+export interface Section { id: string; name: string }
+
+export type ChatMarks = Partial<Pick<Session, 'pinned' | 'unread' | 'archived' | 'section_id'>>
 
 /** A folder opened as a project. New chats in it work in that folder. */
 export interface Project {
@@ -69,6 +79,7 @@ export interface Project {
   exists: boolean
   git_branch: string | null
   instructions: string | null
+  recent: boolean // false when the user hid it from the recent list on the home screen
 }
 
 export interface FolderList { path: string; parent: string | null; home: string; dirs: { name: string; path: string }[] }

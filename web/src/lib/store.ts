@@ -9,7 +9,7 @@ import { api, ApiError } from './api'
 import { learnModelName } from './format'
 import { Socket } from './socket'
 import { applyEvent, emptyTurn, entriesFromMessages } from './turn'
-import type { AppState, AssistantEntry, Block, Context, Entry, Limits, LimitWindow, MessageOrigin, Project, QueueItem, ServerEvent, Session, Todo, Workflow } from './types'
+import type { AppState, AssistantEntry, Block, ChatMarks, Context, Entry, Limits, LimitWindow, MessageOrigin, Project, QueueItem, Section, ServerEvent, Session, Todo, Workflow } from './types'
 
 export interface Toast { id: number; text: string; level: 'info' | 'error' }
 export type SettingsTab = 'models' | 'routing' | 'voice' | 'web' | 'computer' | 'connectors' | 'skills' | 'workflows' | 'knowledge' | 'memory' | 'usage'
@@ -34,6 +34,7 @@ export interface State {
   workflows: Workflow[]
   sessions: Session[] // every chat, newest first
   found: Session[] | null // the chats that match the search, while there is one
+  sections: Section[] // the user's sections of the chat list, oldest first
   known: Record<string, Session> // every chat seen, by id: side chats and chats outside the list too
   projects: Project[] // folders opened as projects, most recent first
   project: string | null // the open project's folder: new chats start there
@@ -69,7 +70,7 @@ function writeText(key: string, value: string | null): void {
 const emptyPane = (): Pane => ({ activeId: null, entries: [], loading: false, context: null, route: { provider: null, model: null }, queue: [], todos: [] })
 
 const initial: State = {
-  app: null, loadError: null, online: false, offline: false, limits: {}, workflows: [], sessions: [], found: null, known: {}, projects: [], project: readText('jarvis.project'), folderPicker: false, query: '', main: emptyPane(), side: null,
+  app: null, loadError: null, online: false, offline: false, limits: {}, workflows: [], sessions: [], found: null, sections: [], known: {}, projects: [], project: readText('jarvis.project'), folderPicker: false, query: '', main: emptyPane(), side: null,
   busy: {}, effort: null, mode: 'auto', toast: null, settings: null, modelPicker: null, sidebar: false,
   sidebarHidden: readFlag('jarvis.sidebarHidden'),
 }
@@ -363,6 +364,7 @@ const socket = new Socket(handle, (online) => {
   if (wasOffline) {
     wasOffline = false
     void actions.refresh()
+    void actions.loadSections()
     void actions.loadSessions(state.query)
     for (const id of paneIds()) {
       const activeId = (state[id] as Pane).activeId
@@ -387,6 +389,7 @@ export const actions = {
     void actions.loadLimits()
     void actions.loadWorkflows()
     void actions.loadProjects()
+    void actions.loadSections()
     await Promise.all([actions.refresh(), actions.loadSessions('')])
     const saved = sessionStorage.getItem('jarvis.session')
     if (saved && state.sessions.some((item) => item.id === saved)) void actions.open(saved)
@@ -463,6 +466,7 @@ export const actions = {
       const { session, messages } = await api.session(id)
       if (state[paneId]?.activeId !== id) return
       set({ known: { ...state.known, [session.id]: session } }) // the pane's header reads its title from here
+      if (!quiet && session.unread) void actions.mark(id, { unread: false }) // opening a chat reads it
       setPane(paneId, { entries: entriesFromMessages(messages), loading: false, context: session.context, route: routeFor(session, state.app), todos: session.todos ?? [] })
       if (session.busy) {
         set({ busy: { ...state.busy, [id]: true } })
@@ -580,6 +584,14 @@ export const actions = {
     void actions.loadSessions(state.query)
   },
 
+  /** Take a project off the recent list on the home screen. The chat list keeps it. */
+  async hideRecentProject(path: string): Promise<void> {
+    try {
+      await api.hideRecentProject(path)
+      set({ projects: state.projects.map((item) => (item.path === path ? { ...item, recent: false } : item)) })
+    } catch (error) { fail(error) }
+  },
+
   async removeProject(path: string): Promise<void> {
     try {
       await api.removeProject(path)
@@ -670,6 +682,50 @@ export const actions = {
   async rename(id: string, title: string): Promise<void> {
     try {
       upsertSession(await api.renameSession(id, title))
+    } catch (error) { fail(error) }
+  },
+
+  /** Pin, mark as unread, archive or move a chat. An archived chat leaves the main pane. */
+  async mark(id: string, marks: ChatMarks): Promise<void> {
+    try {
+      upsertSession(await api.markSession(id, marks))
+      if (marks.archived && state.main.activeId === id) {
+        actions.closeSide()
+        actions.newChat()
+      }
+    } catch (error) { fail(error) }
+  },
+
+  /** Fork: open a new chat that starts with a copy of this chat's messages. */
+  async duplicate(id: string): Promise<void> {
+    try {
+      const copy = await api.duplicateSession(id)
+      upsertSession(copy)
+      actions.closeSide()
+      await actions.open(copy.id)
+    } catch (error) { fail(error) }
+  },
+
+  async loadSections(): Promise<void> {
+    try {
+      set({ sections: (await api.sections()).sections })
+    } catch { /* the chat list works without sections */ }
+  },
+
+  async createSection(name: string, chatId: string): Promise<void> {
+    try {
+      const section = await api.createSection(name)
+      set({ sections: [...state.sections, section] })
+      await actions.mark(chatId, { section_id: section.id })
+    } catch (error) { fail(error) }
+  },
+
+  /** Remove a section. Its chats stay in the list. */
+  async deleteSection(id: string): Promise<void> {
+    try {
+      await api.deleteSection(id)
+      set({ sections: state.sections.filter((item) => item.id !== id) })
+      for (const chat of Object.values(state.known)) if (chat.section_id === id) patchSession(chat.id, { section_id: null })
     } catch (error) { fail(error) }
   },
 

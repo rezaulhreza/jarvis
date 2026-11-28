@@ -30,7 +30,7 @@ function ProjectRow({ project }: { project: Project }) {
         </span>
       </button>
       <button type="button" className={clsx('icon-btn shrink-0', project.exists && 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100')}
-        aria-label={`Remove ${project.name} from the list`} title="Remove from the list" onClick={() => void actions.removeProject(project.path)}>
+        aria-label={`Hide ${project.name} from recent projects`} title="Hide from recent projects" onClick={() => void actions.hideRecentProject(project.path)}>
         <X size={14} />
       </button>
     </li>
@@ -41,7 +41,7 @@ function ProjectRow({ project }: { project: Project }) {
 export function RecentProjects() {
   const projects = useStore((state) => state.projects)
   const project = useStore((state) => state.project)
-  const others = projects.filter((item) => item.path !== project).slice(0, 5)
+  const others = projects.filter((item) => item.recent && item.path !== project).slice(0, 5)
   if (!others.length) return null
   return (
     <section className="mt-8">
