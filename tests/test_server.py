@@ -1,6 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from jarvis import __version__
 from jarvis.server.app import _origin_allowed, create_app
 
 from .conftest import FakeProvider, call, say
@@ -35,7 +36,7 @@ def collect(socket, until="turn.end"):
 def test_state_lists_local_providers_first_and_hides_keys(client):
     client.put("/api/providers/openai", json={"api_key": "sk-secret-value"})
     state = client.get("/api/state").json()
-    assert state["version"] == "1.0.0"
+    assert state["version"] == __version__
     assert [p["id"] for p in state["providers"]][:3] == ["ollama", "lmstudio", "llamacpp"]
     openai = next(p for p in state["providers"] if p["id"] == "openai")
     assert openai["key_source"] == "settings" and "sk-secret-value" not in str(state)

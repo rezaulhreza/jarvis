@@ -31,7 +31,7 @@ Jarvis 1.0 is a new program, one agent on your own computer for whatever you wan
 - With computer use turned on, Jarvis sees your screen and uses the mouse and keyboard. `jarvis computer enable` turns it on.
 - The Telegram bot is back, rebuilt on the new core, so you can use Jarvis from your phone. Nobody can use it until you allow their Telegram id. Answers appear as Jarvis writes them, approvals and questions come as buttons, and you can send photos, documents and voice messages. `jarvis telegram setup` sets it up.
 - A built-in voice runs on your own computer and costs nothing. `jarvis voice setup` installs it. You can then dictate in the terminal UI with Ctrl+T, hear answers with `/voice`, talk in the web UI and the desktop app, and send voice messages to the Telegram bot.
-- Jarvis works with Google Workspace (Gmail, Calendar, Drive, Docs, Sheets, Tasks, contacts and more) through the `gws` command-line tool, or Google's own `gwscli`. In `auto` mode it reads without asking, and it asks before it sends or changes anything. `jarvis google setup` connects it.
+- Jarvis reads and changes your Google Calendar through Google's own `gwscli` tool. It reads without asking, and it asks before it changes an event. `jarvis calendar setup` connects it.
 - The web UI and the desktop app have a wake word, which is off until you turn it on in the settings. The word is "Jarvis" unless you choose another one. When you say it, voice mode starts.
 - The camera view shows a small preview that you can move. You can add a picture of what the camera sees to your message, and in hands-free voice mode each spoken message takes one.
 - You can open a folder as a project, and its chats stay together. `/project` in the terminal UI, `jarvis projects` and `jarvis -C <path>` work with projects.
@@ -167,7 +167,7 @@ The old settings in the `voice` section, such as `stt_model` and `tts_engine`, a
 | `jarvis telegram set-chat <id>` | No replacement. `jarvis telegram allow <id>` lets a person use the bot. |
 | `jarvis telegram start`, `stop`, `logs` | No replacement. To keep the bot running, start `jarvis telegram run` as a service, as [docs/telegram.md](docs/telegram.md) shows. |
 | `jarvis telegram webhook`, `send` | No replacement. |
-| The calendar connection in the old web UI | `jarvis google setup` |
+| The calendar connection in the old web UI | `jarvis calendar setup` |
 
 `jarvis chat`, `jarvis models`, `jarvis config set`, and `jarvis knowledge list`, `search` and `remove` still exist.
 
@@ -177,7 +177,7 @@ Set the bot up again with `jarvis telegram setup`. The old bot token is not read
 
 The old bot answered anyone when you had not named the allowed users. The new bot answers nobody until you allow a Telegram id, in `jarvis telegram setup` or with `jarvis telegram allow <id>`.
 
-Jarvis 1.0 does not use the old Google or Apple calendar sign-in. Connect Google again with `jarvis google setup`, which signs you in through `gws` or `gwscli`. See [docs/google.md](docs/google.md).
+Jarvis 1.0 does not use the old Google or Apple calendar sign-in. Connect Google Calendar again with `jarvis calendar setup`, which signs you in through `gwscli`. See [docs/calendar.md](docs/calendar.md).
 
 #### Your data
 
