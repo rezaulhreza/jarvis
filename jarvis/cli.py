@@ -675,6 +675,94 @@ def computer_check():
         click.secho(problem, fg="yellow")
 
 
+_GWSCLI_LOGIN = ["auth", "login", "calendar"]  # the gwscli sign-in, with access to Google Calendar only
+_GWSCLI_GUIDE = "https://developers.google.com/workspace/guides/workspace-cli"
+_GWSCLI_PERSONAL = ("https://console.cloud.google.com/auth/overview/personal"
+                    "?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true")
+_CALENDAR_GUIDE = "https://github.com/rezaulhreza/jarvis/blob/main/docs/calendar.md"
+
+
+def _calendar_state() -> tuple[str, str, str]:
+    """Where Google Calendar through gwscli stands: (state, what to say, what gwscli printed). Changes nothing."""
+    executable = shutil.which("gwscli")
+    if executable is None:
+        return "missing", "gwscli, the Google Workspace command-line tool, is not installed.", ""
+    try:  # `gwscli auth status` shows the scopes the user granted
+        result = subprocess.run([executable, "auth", "status"], capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "unknown", f"gwscli did not answer ({exc}).", ""
+    output = (result.stdout + "\n" + result.stderr).strip()
+    if result.returncode != 0:
+        return "not_signed_in", "gwscli is installed, but it is not signed in to Google.", output
+    if "calendar" not in output.lower():
+        return "no_calendar", "gwscli is signed in, but without access to the calendar.", output
+    return "ready", "gwscli is signed in with access to the calendar.", output
+
+
+def _echo_gwscli(output: str) -> None:
+    if output:
+        click.secho("gwscli auth status says:\n" + "\n".join("  " + line for line in output.splitlines()), dim=True)
+
+
+@main.group()
+def calendar():
+    """Google Calendar through gwscli, the Google Workspace command-line tool."""
+
+
+@calendar.command("status")
+def calendar_status():
+    """Say whether gwscli is installed and signed in. Changes nothing."""
+    state, message, output = _calendar_state()
+    click.echo(message)
+    _echo_gwscli(output)
+    if state == "ready":
+        click.echo("Ask Jarvis what is on your calendar.")
+        return
+    click.echo("Next: jarvis calendar setup")
+    sys.exit(1)
+
+
+@calendar.command("setup")
+def calendar_setup():
+    """Show the steps to connect Google Calendar, and offer to run the gwscli sign-in."""
+    state, message, output = _calendar_state()
+    click.echo(message)
+    if state == "ready":
+        click.echo("Calendar is ready. Ask Jarvis what is on your calendar.")
+        return
+    if state == "missing":
+        click.echo("\nInstall gwscli with Google's install script, then run `jarvis calendar setup` again.\n"
+                   "  macOS or Linux:  curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash\n"
+                   "  Windows, in PowerShell:\n"
+                   "    iex ((New-Object Net.WebClient).DownloadString('https://dl.google.com/workspace-cli/install.ps1'))\n"
+                   f"Google's guide, with the other ways to install: {_GWSCLI_GUIDE}")
+    elif state in ("not_signed_in", "no_calendar"):
+        _echo_gwscli(output)
+        executable = shutil.which("gwscli") or "gwscli"
+        if state == "not_signed_in":
+            click.echo("\ngwscli signs in with a Google sign-in client of your own. To make one:\n"
+                       f"  1. Open {_GWSCLI_PERSONAL}\n"
+                       "  2. Choose a Google Cloud project, or create one.\n"
+                       "  3. Click Create Client, and download the client file.\n"
+                       "Then register the file with `gwscli auth setup`, which asks for the path to the file.\n"
+                       "If you registered a file before, skip this: `gwscli auth setup` removes the earlier sign-in.")
+            if click.confirm("Run `gwscli auth setup` now?", default=True):
+                code = subprocess.call([executable, "auth", "setup"])
+                if code != 0:
+                    sys.exit(code)
+        login = "gwscli " + " ".join(_GWSCLI_LOGIN)
+        click.echo(f"\nThe sign-in is `{login}`. It prints a link. Open the link in your browser, choose your "
+                   "Google account, and allow access to the calendar.")
+        if click.confirm(f"Run `{login}` now?", default=True):
+            code = subprocess.call([executable, *_GWSCLI_LOGIN])
+            if code != 0:
+                sys.exit(code)
+            click.echo(_calendar_state()[1])
+            return
+    click.echo(f"\nThe full guide: {_CALENDAR_GUIDE}")
+
+
 @main.command()
 def memory():
     """Show what Jarvis remembers. The files are plain Markdown you can edit."""

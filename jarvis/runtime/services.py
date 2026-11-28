@@ -24,7 +24,9 @@ class Services:
         self.projects = Projects(self.root / "projects.json", self.store)  # the folders the user opened
         self.registry = Registry(self.settings)
         self.memory = Memory(self.root / "memory")
-        self.skills = Skills(self.root / "skills", package_config_dir() / "skills")
+        # The user's own, then the bundled ones shipped in the wheel, then the repository's.
+        self.skills = Skills(self.root / "skills", Path(__file__).resolve().parent.parent / "skills",
+                             package_config_dir() / "skills")
         self.workflows = Workflows(self.root / "workflows")
         self.checkpoints = Checkpoints(self.root / "checkpoints")  # undo records for file changes
         self._knowledge: Any = None

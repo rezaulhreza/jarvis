@@ -109,8 +109,10 @@ def test_voice_without_a_model_gives_a_clear_error(client):
 def test_skills_can_be_saved_listed_and_deleted(client):
     assert client.put("/api/skills/Bad Name", json={"description": "x", "body": "y"}).status_code == 400
     saved = client.put("/api/skills/deploy-site", json={"description": "Deploy the site", "body": "1. Build\n2. Upload"}).json()
-    assert saved["skills"] == [{"name": "deploy-site", "description": "Deploy the site", "body": "1. Build\n2. Upload", "own": True}]
-    assert client.delete("/api/skills/deploy-site").json()["ok"] and client.get("/api/skills").json()["skills"] == []
+    own = [skill for skill in saved["skills"] if skill["own"]]  # bundled skills are listed too
+    assert own == [{"name": "deploy-site", "description": "Deploy the site", "body": "1. Build\n2. Upload", "own": True}]
+    assert client.delete("/api/skills/deploy-site").json()["ok"]
+    assert not [skill for skill in client.get("/api/skills").json()["skills"] if skill["own"]]
 
 
 def test_connector_settings_never_return_secret_values(client):

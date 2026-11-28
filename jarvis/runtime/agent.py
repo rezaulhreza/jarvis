@@ -57,6 +57,8 @@ _READ_ONLY = {"ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "find", "w
 # runs a program file of that name from the working folder before it looks in PATH.
 _READ_ONLY_CMD = {"echo", "dir", "type", "ver"}
 _READ_ONLY_GIT = {"status", "diff", "log", "show", "blame", "describe", "rev-parse", "ls-files", "shortlog"}
+# gwscli calendar actions that only read (developers.google.com/workspace/guides/workspace-cli).
+_READ_ONLY_GWSCLI = {"list_calendars", "list_events", "get_event", "search_events", "suggest_time"}
 _UNSAFE_SHELL = (";", ">", "<", "`", "$(", "\n")
 _UNSAFE_CMD = ("%", "^", "(", ")", "!")  # cmd.exe expands, escapes and groups with these
 _FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
@@ -83,7 +85,17 @@ def _can_write(program: str, arguments: list[str]) -> bool:
         return any(_short(word, "C") or word.startswith("--c") for word in arguments)
     if program == "git":
         return any(word.startswith("--output") for word in arguments)
+    if program == "gwscli":  # these name a local file to write or to upload
+        return any(word.startswith(("--destination", "--filePath")) for word in arguments)
     return False
+
+
+def _gwscli_reads(arguments: list[str]) -> bool:
+    """True for a gwscli calendar action that only reads, or for the help or schema of any calendar action."""
+    if arguments[:1] != ["calendar"] or len(arguments) < 2:
+        return False
+    rest = arguments[1:]
+    return rest[0] in _READ_ONLY_GWSCLI or rest == ["--help"] or (len(rest) == 2 and rest[1] in ("--help", "--schema"))
 
 
 def is_read_only_command(command: str) -> bool:
@@ -106,6 +118,9 @@ def is_read_only_command(command: str) -> bool:
                 return False
         elif program == "git":
             if len(words) < 2 or words[1] not in _READ_ONLY_GIT:
+                return False
+        elif program == "gwscli":
+            if not _gwscli_reads(words[1:]):
                 return False
         elif program not in _READ_ONLY:
             return False

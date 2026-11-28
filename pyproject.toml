@@ -67,6 +67,7 @@ packages = ["jarvis"]
 [tool.hatch.build.targets.wheel.force-include]
 "web/dist" = "jarvis/web_dist"
 "config/personas" = "jarvis/personas"
+"config/skills" = "jarvis/skills"
 
 [tool.hatch.build.targets.sdist]
 include = ["jarvis", "config", "web/dist", "tests", "README.md", "CHANGELOG.md", "LICENSE"]
