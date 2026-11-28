@@ -40,6 +40,16 @@ def test_opened_folders_come_most_recently_used_first(services, tmp_path):
     assert (services.root / "projects.json").is_file()
 
 
+def test_the_newest_open_comes_first_when_the_clock_does_not_move(services, tmp_path, monkeypatch):
+    first, second = folder(tmp_path, "first"), folder(tmp_path, "second")
+    monkeypatch.setattr("jarvis.runtime.projects.time.time", lambda: 1000.0)  # a coarse clock, as on Windows
+    services.projects.open(str(first))
+    services.projects.open(str(second))
+    assert [row["name"] for row in services.projects.list()] == ["second", "first"]
+    services.projects.open(str(first))
+    assert [row["name"] for row in services.projects.list()] == ["first", "second"]
+
+
 def test_opening_something_that_is_not_a_folder_fails(services, tmp_path):
     (tmp_path / "file.txt").write_text("x")
     for path in ("", str(tmp_path / "missing"), str(tmp_path / "file.txt")):
