@@ -1,5 +1,1 @@
-"""Jarvis integrations - Telegram, WhatsApp, Email, Calendar"""
-
-from .telegram_bot import TelegramBot
-
-__all__ = ["TelegramBot"]
+"""Ways to reach Jarvis from outside its own interfaces, such as the Telegram bot."""

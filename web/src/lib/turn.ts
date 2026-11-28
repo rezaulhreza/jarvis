@@ -1,0 +1,210 @@
+// Turns stream events into what the transcript shows. Stored messages go through
+// the same shapes, so a finished turn looks the same live and after a reload.
+
+import type { AssistantEntry, Block, Entry, Item, ServerEvent, StoredMessage, ToolImage, ToolItem, ToolMeta, TurnError, Usage } from './types'
+
+/** The tool behind question cards. Its own tool card is not shown. */
+export const ASK_USER = 'ask_user'
+
+let counter = 0
+const nextId = (prefix: string) => `${prefix}${++counter}`
+
+export function emptyTurn(key: string): AssistantEntry {
+  return { role: 'assistant', key, items: [], status: 'running' }
+}
+
+function upsertTool(items: Item[], id: string, patch: Partial<ToolItem>): Item[] {
+  const index = items.findIndex((item) => item.kind === 'tool' && item.id === id)
+  if (index === -1) {
+    const tool: ToolItem = {
+      kind: 'tool', id, name: '', origin: 'client', input: null, inputText: '', output: '', status: 'writing', meta: {}, images: [], ...patch,
+    }
+    return [...closeThinking(items), tool]
+  }
+  const next = items.slice()
+  next[index] = { ...(next[index] as ToolItem), ...patch }
+  return next
+}
+
+function closeThinking(items: Item[]): Item[] {
+  const last = items[items.length - 1]
+  if (last && last.kind === 'thinking' && !last.done) {
+    return [...items.slice(0, -1), { ...last, done: true }]
+  }
+  return items
+}
+
+function tool(items: Item[], id: string): ToolItem | undefined {
+  return items.find((item): item is ToolItem => item.kind === 'tool' && item.id === id)
+}
+
+/** Apply one turn event. Returns the same object when the event changes nothing. */
+export function applyEvent(turn: AssistantEntry, event: ServerEvent): AssistantEntry {
+  const items = turn.items
+  const last = items[items.length - 1]
+  switch (event.type) {
+    case 'turn.start':
+      // A replay starts here, so everything before it is dropped.
+      return { ...emptyTurn(turn.key), provider: event.provider as string, model: event.model as string }
+    case 'turn.route':
+      return { ...turn, provider: event.provider as string, model: event.model as string }
+    case 'text.delta': {
+      const text = event.text as string
+      if (last && last.kind === 'text') {
+        return { ...turn, items: [...items.slice(0, -1), { ...last, text: last.text + text }] }
+      }
+      return { ...turn, items: [...closeThinking(items), { kind: 'text', id: nextId('t'), text }] }
+    }
+    case 'thinking.delta': {
+      const text = event.text as string
+      if (last && last.kind === 'thinking' && !last.done) {
+        return { ...turn, items: [...items.slice(0, -1), { ...last, text: last.text + text }] }
+      }
+      return { ...turn, items: [...items, { kind: 'thinking', id: nextId('k'), text, done: false }] }
+    }
+    case 'tool.start':
+      return { ...turn, items: upsertTool(items, event.id as string, { name: event.name as string, origin: (event.origin as ToolItem['origin']) ?? 'client' }) }
+    case 'tool.input.delta': {
+      const current = tool(items, event.id as string)
+      return { ...turn, items: upsertTool(items, event.id as string, { inputText: (current?.inputText ?? '') + (event.delta as string) }) }
+    }
+    case 'tool.call': {
+      const current = tool(items, event.id as string)
+      const settled = current && (current.status === 'ok' || current.status === 'error' || current.status === 'waiting')
+      return {
+        ...turn,
+        items: upsertTool(items, event.id as string, {
+          name: event.name as string,
+          origin: (event.origin as ToolItem['origin']) ?? 'client',
+          input: (event.input as Record<string, unknown>) ?? {},
+          ...(settled ? {} : { status: 'running' as const }),
+        }),
+      }
+    }
+    case 'approval.request':
+      return {
+        ...turn,
+        items: upsertTool(items, event.id as string, {
+          name: event.name as string,
+          input: (event.input as Record<string, unknown>) ?? {},
+          status: 'waiting',
+          approval: { risk: event.risk as string, always: event.always as string },
+        }),
+      }
+    case 'approval.resolved': {
+      const current = tool(items, event.id as string)
+      if (!current) return turn
+      return {
+        ...turn,
+        items: upsertTool(items, current.id, {
+          status: current.status === 'waiting' ? 'running' : current.status,
+          approval: current.approval ? { ...current.approval, decision: event.decision as string } : undefined,
+        }),
+      }
+    }
+    case 'tool.output.delta': {
+      const current = tool(items, event.id as string)
+      return { ...turn, items: upsertTool(items, event.id as string, { output: (current?.output ?? '') + (event.text as string) }) }
+    }
+    case 'tool.result':
+      return {
+        ...turn,
+        items: upsertTool(items, event.id as string, {
+          output: (event.output as string) ?? '',
+          status: event.is_error ? 'error' : 'ok',
+          meta: (event.meta as ToolMeta) ?? {},
+          images: (event.images as ToolImage[] | undefined) ?? [],
+        }),
+      }
+    case 'question.request':
+      if (items.some((item) => item.kind === 'question' && item.id === event.id)) return turn
+      return {
+        ...turn,
+        items: [...closeThinking(items), {
+          kind: 'question', id: event.id as string, question: event.question as string,
+          options: (event.options as string[]) ?? [], multiple: Boolean(event.multiple), answer: null, done: false,
+        }],
+      }
+    case 'question.resolved':
+      return {
+        ...turn,
+        items: items.map((item) => (item.kind === 'question' && item.id === event.id ? { ...item, answer: (event.answer as string) || '', done: true } : item)),
+      }
+    case 'notice':
+      return { ...turn, items: [...closeThinking(items), { kind: 'notice', id: nextId('n'), level: event.level as string, text: event.text as string }] }
+    case 'usage':
+      return { ...turn, usage: event.usage as Usage }
+    case 'turn.end': {
+      const reason = event.reason as AssistantEntry['status']
+      // A tool that never got a result did not run; do not leave it spinning.
+      const settled = closeThinking(items).map((item) =>
+        item.kind === 'tool' && item.status !== 'ok' && item.status !== 'error' ? { ...item, status: 'error' as const }
+          : item.kind === 'question' && !item.done ? { ...item, done: true } : item)
+      return {
+        ...turn, items: settled, status: reason, error: (event.error as TurnError | null) ?? null, usage: (event.usage as Usage) ?? turn.usage,
+        messageId: (event.message_id as number | undefined) ?? turn.messageId,
+        checkpoint: typeof event.checkpoint === 'boolean' ? event.checkpoint : turn.checkpoint,
+      }
+    }
+    default:
+      return turn
+  }
+}
+
+function assistantFromBlocks(message: StoredMessage): AssistantEntry {
+  let items: Item[] = []
+  for (const block of message.content) {
+    if (block.type === 'text' && block.text) {
+      items.push({ kind: 'text', id: nextId('t'), text: block.text })
+    } else if (block.type === 'thinking' && block.text) {
+      items.push({ kind: 'thinking', id: nextId('k'), text: block.text, done: true })
+    } else if (block.type === 'tool_use' && block.name === ASK_USER) {
+      const input = block.input ?? {}
+      items.push({
+        kind: 'question', id: block.id, question: String(input.question ?? ''), options: Array.isArray(input.options) ? input.options.map(String) : [],
+        multiple: Boolean(input.multiple), answer: null, done: true,
+      })
+    } else if (block.type === 'tool_result' && items.some((item) => item.kind === 'question' && item.id === block.tool_use_id)) {
+      const answer = (block.output ?? '').replace(/^The user answered: /, '')
+      items = items.map((item) => (item.kind === 'question' && item.id === block.tool_use_id
+        ? { ...item, answer: block.output?.startsWith('The user answered: ') ? answer : '' } : item))
+    } else if (block.type === 'tool_use') {
+      items = upsertTool(items, block.id, { name: block.name, origin: block.origin ?? 'client', input: block.input ?? {}, status: 'error' })
+    } else if (block.type === 'tool_result') {
+      items = upsertTool(items, block.tool_use_id, { output: block.output ?? '', status: block.is_error ? 'error' : 'ok', meta: block.meta ?? {}, images: block.images ?? [] })
+    }
+  }
+  const stop = message.meta?.stop
+  return {
+    role: 'assistant',
+    key: `m${message.id}`,
+    messageId: message.id,
+    checkpoint: message.meta?.checkpoint,
+    items,
+    status: stop === 'cancelled' ? 'cancelled' : stop === 'error' ? 'error' : 'end', // "steered" parts end like any other
+    error: message.meta?.error ?? null,
+    provider: message.meta?.provider,
+    model: message.meta?.model,
+    usage: message.meta?.usage,
+  }
+}
+
+export function entriesFromMessages(messages: StoredMessage[]): Entry[] {
+  return messages.map((message) =>
+    message.role === 'user' ? { role: 'user', key: `m${message.id}`, content: message.content, origin: message.meta?.origin, messageId: message.id }
+      : assistantFromBlocks(message))
+}
+
+/** The answer text of a turn, for copy and read-aloud. */
+export function turnText(entry: AssistantEntry): string {
+  return entry.items.filter((item) => item.kind === 'text').map((item) => (item as { text: string }).text).join('\n\n').trim()
+}
+
+export function userText(content: Block[]): string {
+  return content.filter((block) => block.type === 'text').map((block) => (block as { text: string }).text).join('\n\n')
+}
+
+/** True when the server can undo this turn's file changes. Changes a provider made itself are never undoable. */
+export function changedFiles(entry: AssistantEntry): boolean {
+  return entry.checkpoint === true
+}

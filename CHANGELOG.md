@@ -1,0 +1,214 @@
+# Changelog
+
+## 1.0.0
+
+Jarvis 1.0 is a new program, one agent on your own computer for whatever you want done. It has a new terminal UI, a new web UI and a desktop window, and all three share your chats and settings.
+
+### New
+
+- Ollama, LM Studio, llama.cpp and any OpenAI-compatible server work as local providers, with no key and no account.
+- You can use your Claude or ChatGPT subscription, or an API key for Anthropic, OpenAI, OpenRouter, Gemini, Groq, DeepSeek, xAI, Mistral, Together, Fireworks, Cerebras or Ollama Cloud.
+- Agents that speak the Agent Client Protocol, such as OpenCode, Gemini CLI and the Google Antigravity CLI, can be providers too.
+- With the Claude and ChatGPT subscriptions, you keep your own tools, plugins, skills and MCP servers. Set `lean` to use a small fixed set of tools.
+- The terminal UI shows answers and tool calls as they arrive, asks for approval in place, and has a model picker and a list of earlier chats.
+- `jarvis app` opens the web UI in a desktop window on macOS, Windows and Linux, and a GitHub workflow builds an app you can double-click.
+- Windows has its own install script.
+- In `auto` mode Jarvis asks before risky steps, and you can always allow a tool or a program. `bypass` mode never asks.
+- You can send a message while Jarvis works, and it reads the message before its next step.
+- Jarvis can ask you a multiple-choice question, keep a checklist during long work, and hand work to sub-agents.
+- `/side` opens a side chat for a quick question, and several chats can work at the same time.
+- `/goal` keeps Jarvis working until a goal is met.
+- Workflows are prompts you save and run by name.
+- `/undo` puts back the files that Jarvis changed in the last turn.
+- You can go back to one of your earlier messages, change it and send it again, and choose whether the files that Jarvis changed after it go back too. In the web UI, use Edit on your message or Try again on an answer. In the terminal UI, type `/rewind` or press Esc twice.
+- `/rewind` takes the chat back to one of your earlier messages so you can edit it and send it again, and can put the files back too.
+- Hooks run your own commands before a tool, after a tool and when a turn ends.
+- `JARVIS.md` files hold your instructions, one for every project and one in each project folder.
+- Jarvis keeps notes about you and about its work, can search your earlier chats, and writes skills that it uses again.
+- `jarvis skills add` installs a skill, and `jarvis skills search` finds skills in the public registry.
+- Connectors add the tools of any MCP server. `jarvis connectors add` and `jarvis connectors remove` manage them.
+- Jarvis can work in web pages in your own Chrome through Browser Pilot. `jarvis browser-use` sets it up.
+- With computer use turned on, Jarvis sees your screen and uses the mouse and keyboard. `jarvis computer enable` turns it on.
+- The Telegram bot is back, rebuilt on the new core, so you can use Jarvis from your phone. Nobody can use it until you allow their Telegram id. Answers appear as Jarvis writes them, approvals and questions come as buttons, and you can send photos, documents and voice messages. `jarvis telegram setup` sets it up.
+- A built-in voice runs on your own computer and costs nothing. `jarvis voice setup` installs it. You can then dictate in the terminal UI with Ctrl+T, hear answers with `/voice`, talk in the web UI and the desktop app, and send voice messages to the Telegram bot.
+- Jarvis reads and changes your Google Calendar through Google's own `gwscli` tool. It reads without asking, and it asks before it changes an event. `jarvis calendar setup` connects it.
+- The web UI and the desktop app have a wake word, which is off until you turn it on in the settings. The word is "Jarvis" unless you choose another one. When you say it, voice mode starts.
+- The camera view shows a small preview that you can move. You can add a picture of what the camera sees to your message, and in hands-free voice mode each spoken message takes one.
+- You can open a folder as a project, and its chats stay together. `/project` in the terminal UI, `jarvis projects` and `jarvis -C <path>` work with projects.
+- The sidebar of the web UI groups your chats by project, and puts the other chats under "This computer".
+- Tools can return pictures, such as screenshots, and the model can see them. In the web UI, the pictures show in the chat and open full size, and you can preview the files that a chat works with.
+- Pictures that a provider's own tools show or make, such as an image file Claude reads, stay in the chat and show again when you reopen it.
+- Jarvis searches the web with your own SearXNG or Firecrawl, or with a built-in search.
+- Jarvis can make images, and turn speech into text and text into speech, through any OpenAI-compatible server.
+- `jarvis usage` shows the limits that your subscriptions report and the tokens that each model used. In the web UI, click the context meter to see your subscription limits and what is left. A cost shows only when the provider sends one with its answer.
+- You can name a fallback model, a model that describes images for a text-only model, and a cheaper model for summaries.
+- The context meter shows how full the chat is. Jarvis shortens older parts of a long chat by itself, and `/compact` does it at once.
+- Error messages say what went wrong and what to do. Jarvis tries again after a brief network fault or rate limit, and a stopped or failed turn keeps what it made.
+
+### Changed
+
+- The knowledge base no longer needs ChromaDB.
+- The core install is small. The Anthropic API, the Claude subscription, connectors, PDF reading, web search and the desktop window are extras.
+- The web server listens on this computer only and refuses requests from other websites.
+- Settings are still in `~/.jarvis/config/settings.yaml`, with new sections for chat, voice, media, web, knowledge and connectors.
+- Jarvis runs on Python 3.10 to 3.13.
+
+### Removed
+
+- Jarvis no longer reads tool calls out of a model's text. Use a model that supports tool calls.
+- The old reasoning levels are gone. Set the reasoning effort with `--effort` or `/effort`.
+- Accounts for more than one user are gone.
+- Video and music generation and the orb are gone.
+- Jarvis no longer connects to Apple calendars. Only Google Calendar works.
+- The Chutes provider is gone.
+- Chats from before 1.0 do not show. Jarvis leaves the old database file where it is.
+
+### Upgrading from 0.3
+
+These steps are for a Jarvis from 0.3 or before. Your data stays in `~/.jarvis`, and 1.0 does not delete any of it.
+
+#### Install 1.0
+
+Jarvis 1.0 runs on Python 3.10, 3.11, 3.12 and 3.13. It also needs Node.js with npm for the web UI.
+
+If you installed Jarvis from a clone of the repository:
+
+1. Go to the folder of your clone.
+2. Get the new version:
+
+   ```bash
+   git pull
+   ```
+
+3. Run the install script again. It makes a new `.venv` folder and builds the web UI.
+
+   ```bash
+   ./install.sh
+   ```
+
+4. Start Jarvis from that environment:
+
+   ```bash
+   source .venv/bin/activate
+   jarvis providers
+   ```
+
+If you installed Jarvis with the old `curl ... | bash` script, your copy is in `~/.jarvis/src`, and the `jarvis` command in `~/.local/bin` starts the old environment in `~/.jarvis/venv`. That old environment does not have what 1.0 needs.
+
+1. Get the new version and install it:
+
+   ```bash
+   cd ~/.jarvis/src
+   git pull
+   ./install.sh
+   ```
+
+2. Remove the old `jarvis` command, so that it does not start the old environment:
+
+   ```bash
+   rm ~/.local/bin/jarvis
+   ```
+
+3. Start Jarvis from the new environment:
+
+   ```bash
+   source ~/.jarvis/src/.venv/bin/activate
+   jarvis providers
+   ```
+
+You can delete the old `~/.jarvis/venv` folder when 1.0 works.
+
+To install by hand, see [docs/install.md](docs/install.md). Run `cd web && npm install && npm run build` again after each update, so that the web UI matches.
+
+#### Settings
+
+The settings file is still `~/.jarvis/config/settings.yaml`.
+
+An API key or a `base_url` under `providers` still counts for the providers that 1.0 knows by the same id, such as `openai`, `anthropic` and `ollama_cloud`. `jarvis providers` shows which ones are ready.
+
+Jarvis 1.0 does not read the keys that the old `jarvis config set` saved in `~/.jarvis/credentials.json`, and it does not load a `.env` file. Save each key again, or set it in your shell:
+
+```bash
+jarvis config set openai api_key
+```
+
+Jarvis 1.0 has no Chutes provider. If Chutes was your default, pick another model with `jarvis use`, or with `/model` in a chat. `jarvis providers` shows what is ready.
+
+Jarvis 1.0 ignores the other old sections, such as `models`, `reasoning`, `intent`, `agent`, `context`, `memory`, `integrations`, `safety` and `logging`, and the top-level `persona`. Set your defaults again with `jarvis use`:
+
+```bash
+jarvis use ollama/qwen3:4b
+jarvis use --persona default
+```
+
+The old settings in the `voice` section, such as `stt_model` and `tts_engine`, are not used. The built-in voice replaces them and needs no settings. Install it with `jarvis voice setup`, and see [docs/voice.md](docs/voice.md). Your old `wake_word` still counts. The web UI and the desktop app use it as the wake word, and you can change it in the settings.
+
+[config/settings.yaml](config/settings.yaml) shows every option that 1.0 reads.
+
+#### Commands
+
+| Before 1.0 | In 1.0 |
+|---|---|
+| `jarvis --dev` | `jarvis web` (add `--port` for another port) |
+| `jarvis --fast`, `--deep`, `--level` | `--effort low`, `medium`, `high`, `xhigh` or `max`, for models that take it. Use `-m` to pick another model. |
+| `jarvis --voice` | `jarvis voice setup` installs the built-in voice. Then press Ctrl+T in the terminal UI to dictate, and type `/voice` to hear the answers. |
+| `jarvis --daemon` | No replacement. |
+| `jarvis setup` | `jarvis providers` |
+| `jarvis persona <name>` | `jarvis use --persona <name>` |
+| `jarvis personas` | `/persona` in the terminal UI |
+| `jarvis facts` | `jarvis memory` |
+| `jarvis config get` | `jarvis providers` |
+| `jarvis config delete <provider> [key]` | `jarvis config unset <provider> [field]` |
+| `jarvis config migrate` | No replacement. Jarvis reads keys from the environment by itself. |
+| `jarvis knowledge add -r <folder>` | `jarvis knowledge add <folder>` (it includes sub-folders) |
+| `jarvis knowledge clear`, `jarvis knowledge sync` | No replacement. Use `jarvis knowledge remove <source>` for each source. |
+| `jarvis user ...` | No replacement. |
+| `jarvis telegram setup`, `run`, `status` | The same commands. Run `jarvis telegram setup` again. |
+| `jarvis telegram set-chat <id>` | No replacement. `jarvis telegram allow <id>` lets a person use the bot. |
+| `jarvis telegram start`, `stop`, `logs` | No replacement. To keep the bot running, start `jarvis telegram run` as a service, as [docs/telegram.md](docs/telegram.md) shows. |
+| `jarvis telegram webhook`, `send` | No replacement. |
+| The calendar connection in the old web UI | `jarvis calendar setup` |
+
+`jarvis chat`, `jarvis models`, `jarvis config set`, and `jarvis knowledge list`, `search` and `remove` still exist.
+
+#### Telegram and the calendar
+
+Set the bot up again with `jarvis telegram setup`. The old bot token is not read from a `.env` file. You can also set `TELEGRAM_BOT_TOKEN` in your shell.
+
+The old bot answered anyone when you had not named the allowed users. The new bot answers nobody until you allow a Telegram id, in `jarvis telegram setup` or with `jarvis telegram allow <id>`.
+
+Jarvis 1.0 does not use the old Google or Apple calendar sign-in. Connect Google Calendar again with `jarvis calendar setup`, which signs you in through `gwscli`. See [docs/calendar.md](docs/calendar.md).
+
+#### Your data
+
+Chats from before 1.0 do not show. The old database file, `~/.jarvis/memory/jarvis.db`, stays where it is.
+
+On the first start, Jarvis copies your old facts from `~/.jarvis/memory/facts.md` into `~/.jarvis/memory/USER.md`, the notes that it keeps about you. If the old file is long, only its start is copied. The old file stays. Run `jarvis memory` to see the result.
+
+Your own personas in `~/.jarvis/config/personas/` still work.
+
+Project instructions in `.jarvis/soul.md` or `.jarvis/instructions.md` are no longer read. Move them into `JARVIS.md` in the project folder.
+
+The old knowledge base index is not read. Add your documents again:
+
+```bash
+jarvis knowledge add ~/.jarvis/knowledge/documents
+jarvis knowledge add ~/.jarvis/knowledge/notes
+```
+
+#### What is gone
+
+These features have no replacement in 1.0:
+
+- accounts for more than one user
+- video and music generation
+- Apple calendars
+- the orb in the web UI
+
+The old code stays in the git history, in the tags `v0.1` to `v0.3`.
+
+#### What behaves differently
+
+The web UI listens on this computer only. Before 1.0 it listened on every network address. To listen on another address, use `jarvis web --host <address>`, and only inside a network that you trust.
+
+Jarvis 1.0 needs a model that supports tool calls. A model that can only write tool calls as text cannot use Jarvis's tools, so check this before you pick a local model.

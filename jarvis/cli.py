@@ -1,1270 +1,1052 @@
-#!/usr/bin/env python3
-"""
-Jarvis CLI - Main entry point for the jarvis command
-"""
+"""The ``jarvis`` command. Imports are inside the commands so that start-up stays fast."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
 
 import click
-import sys
-from pathlib import Path
 
-from . import __version__, ensure_data_dir
+from . import __version__
+
+_ROUTE_HELP = "provider or provider/model, for example ollama/qwen3 or claude/opus"
 
 
-@click.group(invoke_without_command=True)
-@click.option('--version', '-v', is_flag=True, help='Show version')
-@click.option('--dev', is_flag=True, help='Launch web UI with hot reload')
-@click.option('--voice', is_flag=True, help='Enable voice input mode')
-@click.option('--port', default=7777, help='Port for web UI (default: 7777)')
-@click.option('--daemon', is_flag=True, help='Run as background daemon')
-@click.option('--fast', is_flag=True, help='Use fast reasoning (quick responses)')
-@click.option('--deep', is_flag=True, help='Use deep reasoning (complex analysis)')
-@click.option('--level', type=click.Choice(['fast', 'balanced', 'deep']), help='Set reasoning level')
+def _services():
+    from .runtime.services import Services
+    return Services()
+
+
+def _run(coroutine):
+    return asyncio.run(coroutine)
+
+
+def _overrides(services, model: str | None, mode: str | None, effort: str | None) -> dict[str, Any]:
+    overrides: dict[str, Any] = {"permission_mode": mode, "effort": effort}
+    if model:
+        route = services.registry.split_route(model)
+        if route is None:
+            raise click.UsageError(f"Unknown provider in '{model}'. Use {_ROUTE_HELP}. See: jarvis providers")
+        overrides["provider"], overrides["model"] = route
+    return {key: value for key, value in overrides.items() if value}
+
+
+def _last_session(services, cwd: str) -> str | None:
+    for session in services.store.sessions():
+        if session.get("message_count") and session.get("cwd") == cwd:
+            return session["id"]
+    return None
+
+
+@click.group(invoke_without_command=True, context_settings={"help_option_names": ["-h", "--help"]})
+@click.version_option(__version__, "-v", "--version", prog_name="jarvis")
+@click.option("-m", "--model", help=f"Model to use: {_ROUTE_HELP}")
+@click.option("--mode", type=click.Choice(["auto", "bypass"]), help="Permission mode")
+@click.option("--effort", type=click.Choice(["low", "medium", "high", "xhigh", "max"]), help="Reasoning effort")
+@click.option("-c", "--continue", "resume_last", is_flag=True, help="Continue the last chat in this folder")
+@click.option("-r", "--resume", "session_id", help="Open a chat by id")
+@click.option("-p", "--print", "prompt", help="Answer one prompt and exit")
+@click.option("-C", "--cwd", "folder", type=click.Path(exists=True, file_okay=False, resolve_path=True),
+              help="Work in this folder instead of the current one")
 @click.pass_context
-def main(ctx, version, dev, voice, port, daemon, fast, deep, level):
-    """
-    Jarvis - Your local AI assistant.
-
-    Run without arguments for interactive CLI mode.
-
-    \b
-    Examples:
-        jarvis              # Interactive CLI
-        jarvis --dev        # Web UI at localhost:7777
-        jarvis --voice      # Voice input mode
-        jarvis chat "hello" # Single query
-    """
-    if version:
-        click.echo(f"Jarvis v{__version__}")
+def main(ctx, model, mode, effort, resume_last, session_id, prompt, folder):
+    """Jarvis, an AI agent on your own computer. Run it with no command for the terminal UI."""
+    if folder:
+        os.chdir(folder)  # like git -C: every command and every chat then starts in that folder
+    if ctx.invoked_subcommand is not None:
         return
-
-    # Ensure data directory exists
-    ensure_data_dir()
-
-    # Determine reasoning level from flags
-    reasoning_level = level
-    if fast:
-        reasoning_level = 'fast'
-    elif deep:
-        reasoning_level = 'deep'
-
-    # Store in context for subcommands
-    ctx.ensure_object(dict)
-    ctx.obj['reasoning_level'] = reasoning_level
-
-    if dev:
-        _launch_dev(port)
-    elif voice:
-        _launch_voice_mode()
-    elif daemon:
-        _launch_daemon()
-    elif ctx.invoked_subcommand is None:
-        # Default: interactive CLI
-        _launch_cli(reasoning_level=reasoning_level)
+    if prompt is not None or not sys.stdin.isatty():
+        text = prompt if prompt is not None else sys.stdin.read()
+        sys.exit(_run(_once(text, model, mode, effort)))
+    services = _services()
+    cwd = os.getcwd()
+    overrides = _overrides(services, model, mode, effort)
+    if resume_last:
+        session_id = _last_session(services, cwd)
+    from .tui.app import JarvisApp
+    JarvisApp(services, cwd=cwd, session_id=session_id, overrides=overrides).run()
+    _run(services.aclose())
 
 
 @main.command()
-@click.argument('message')
-@click.option('--fast', is_flag=True, help='Use fast reasoning')
-@click.option('--deep', is_flag=True, help='Use deep reasoning')
-@click.option('--level', type=click.Choice(['fast', 'balanced', 'deep']), help='Set reasoning level')
-@click.pass_context
-def chat(ctx, message, fast, deep, level):
-    """Send a single message and get a response.
-
-    \b
-    Examples:
-        jarvis chat "hello"              # Default balanced
-        jarvis chat "quick summary" --fast
-        jarvis chat "explain in detail" --deep
-    """
-    from .assistant import Jarvis
-
-    # Determine reasoning level (command options > parent context)
-    reasoning_level = level
-    if fast:
-        reasoning_level = 'fast'
-    elif deep:
-        reasoning_level = 'deep'
-    elif ctx.obj and ctx.obj.get('reasoning_level'):
-        reasoning_level = ctx.obj['reasoning_level']
-
-    jarvis = Jarvis()
-
-    # Set reasoning level if specified
-    if reasoning_level and hasattr(jarvis, 'agent') and hasattr(jarvis.agent, 'set_reasoning_level'):
-        jarvis.agent.set_reasoning_level(reasoning_level)
-
-    response = jarvis.process(message)
-    # Response is already printed by the assistant
+@click.argument("message", nargs=-1, required=True)
+@click.option("-m", "--model", help=f"Model to use: {_ROUTE_HELP}")
+@click.option("--mode", type=click.Choice(["auto", "bypass"]), help="Permission mode")
+@click.option("--effort", type=click.Choice(["low", "medium", "high", "xhigh", "max"]))
+def chat(message, model, mode, effort):
+    """Answer one message and exit. The answer streams to stdout."""
+    sys.exit(_run(_once(" ".join(message), model, mode, effort)))
 
 
-@main.command()
-def setup():
-    """Interactive setup wizard."""
-    click.echo("Jarvis Setup Wizard")
-    click.echo("=" * 40)
-
-    data_dir = ensure_data_dir()
-    click.echo(f"\nData directory: {data_dir}")
-
-    # Check Ollama
-    click.echo("\nChecking Ollama...")
+async def _once(text: str, model: str | None, mode: str | None, effort: str | None) -> int:
+    """One turn with no UI. Tool activity goes to stderr, so stdout holds only the answer."""
+    from .runtime.agent import Agent
+    if not text.strip():
+        click.echo("There is no message.", err=True)
+        return 2
+    services = _services()
+    interactive = sys.stdin.isatty() and sys.stderr.isatty()
     try:
-        import ollama
-        models = ollama.list()
-        click.echo(f"  ✓ Ollama running, {len(models.get('models', []))} models installed")
-    except Exception as e:
-        click.echo(f"  ✗ Ollama not available: {e}")
-        click.echo("    Install from: https://ollama.ai")
-        return
+        overrides = _overrides(services, model, mode, effort)
+        session = services.store.create_session(cwd=os.getcwd())
+        turn = Agent(services).start_turn(session["id"], [{"type": "text", "text": text}], **overrides)
+        code, wrote = 0, False
+        async for event in turn.events():
+            kind = event["type"]
+            if kind == "text.delta":
+                sys.stdout.write(event["text"])
+                sys.stdout.flush()
+                wrote = True
+            elif kind == "tool.call":
+                from .tui.app import summarise
+                click.secho(f"{'  ' if wrote else ''}● {event['name']} {summarise(event['input'])}", err=True, dim=True)
+            elif kind == "approval.request":
+                from .tui.app import summarise
+                allowed = interactive and await asyncio.to_thread(
+                    click.confirm, f"Allow {event['name']}: {summarise(event['input'])}?", default=False, err=True)
+                turn.approve(event["id"], "once" if allowed else "deny")
+            elif kind == "notice":
+                # stderr and stdout share the terminal, so start the notice on its own line.
+                lead = "\n" if wrote and sys.stderr.isatty() else ""
+                click.secho(f"{lead}· {event['text']}", err=True, dim=True)
+            elif kind == "turn.end":
+                if event["reason"] == "error":
+                    error = event["error"] or {}
+                    click.secho(f"\n✕ {error.get('message')}", err=True, fg="red")
+                    if error.get("hint"):
+                        click.secho(f"  {error['hint']}", err=True, dim=True)
+                    code = 1
+        if wrote:
+            sys.stdout.write("\n")
+        return code
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        await services.aclose()
 
-    # Recommend models
-    click.echo("\nRecommended models:")
-    recommended = [
-        ("qwen3:4b", "General chat"),
-        ("llava", "Image understanding"),
-        ("functiongemma", "Tool routing"),
-    ]
 
-    for model, desc in recommended:
-        click.echo(f"  ollama pull {model}  # {desc}")
+# --- interfaces -----------------------------------------------------------------
 
-    click.echo("\n✓ Setup complete! Run 'jarvis' to start.")
+@main.command()
+@click.option("--host", default="127.0.0.1", show_default=True, help="Address to listen on")
+@click.option("--port", default=7777, show_default=True)
+@click.option("--open/--no-open", "open_browser", default=True, help="Open the browser")
+def web(host, port, open_browser):
+    """Start the web UI."""
+    from .server.app import serve, web_dist
+    if web_dist() is None:
+        click.secho("The web UI is not built. Run: cd web && npm install && npm run build", fg="yellow", err=True)
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        click.secho("Jarvis can run commands on this computer. Listen on another address only inside a "
+                    "network you trust.", fg="yellow", err=True)
+    url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}"
+    click.echo(f"Jarvis {__version__} at {url}   (Ctrl+C stops it)")
+    if open_browser:
+        import threading
+        import webbrowser
+        threading.Timer(0.8, webbrowser.open, [url]).start()
+    serve(host=host, port=port, cwd=os.getcwd())
+
+
+@main.command()
+@click.option("--port", default=0, help="Port for the local server (default: a free port)")
+def app(port):
+    """Open Jarvis in its own desktop window (macOS, Windows, Linux)."""
+    from .desktop import launch
+    try:
+        launch(port=port, cwd=os.getcwd())
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+# --- providers ------------------------------------------------------------------
+
+@main.command()
+def providers():
+    """Show every provider and whether it is ready."""
+    from rich.console import Console
+    from rich.table import Table
+    services = _services()
+    rows = _run(_closing(services, services.registry.overview()))
+    chat_settings = services.settings.chat
+    table = Table(box=None, pad_edge=False, header_style="dim")
+    for column in ("", "Provider", "Id", "Kind", "Status", "Next step"):
+        table.add_column(column)
+    for row in rows:
+        current = " ←" if row["id"] == chat_settings["provider"] else ""
+        table.add_row("[green]●[/]" if row["ready"] else "[dim]○[/]", row["label"] + current, row["id"], row["kind"],
+                      row["detail"], "" if row["ready"] else f"[dim]{row['hint']}[/]")
+    Console().print(table)
+
+
+@main.command()
+@click.argument("provider", required=False)
+def models(provider):
+    """List the models of a provider (default: every provider that is ready)."""
+    services = _services()
+
+    async def collect():
+        rows = [row for row in await services.registry.overview() if row["ready"] or row["id"] == provider]
+        if provider:
+            rows = [row for row in rows if row["id"] == provider]
+            if not rows:
+                raise click.ClickException(f"There is no provider called {provider}. See: jarvis providers")
+        out = []
+        for row in rows:
+            try:
+                found = await asyncio.wait_for(services.registry.get(row["id"]).list_models(), 30)
+                out.append((row, found, None))
+            except Exception as exc:
+                out.append((row, [], getattr(exc, "message", str(exc))))
+        return out
+
+    for row, found, error in _run(_closing(services, collect())):
+        click.secho(f"{row['label']}  ({row['id']})", bold=True)
+        if error:
+            click.secho(f"  {error}", fg="red")
+        for model in found:
+            click.echo(f"  {row['id']}/{model.id}" + ("   default" if model.default else ""))
+
+
+@main.command()
+@click.argument("route", required=False)
+@click.option("--effort", type=click.Choice(["low", "medium", "high", "xhigh", "max", "default"]), help="Default reasoning effort")
+@click.option("--mode", type=click.Choice(["auto", "bypass"]), help="Default permission mode")
+@click.option("--persona", help="Default persona")
+def use(route, effort, mode, persona):
+    """Set your defaults: jarvis use ollama/qwen3 --effort medium"""
+    services = _services()
+    fields: dict[str, Any] = {}
+    if route:
+        parsed = services.registry.split_route(route)
+        if parsed is None:
+            raise click.ClickException(f"Unknown provider in '{route}'. Use {_ROUTE_HELP}.")
+        fields.update(provider=parsed[0], model=parsed[1])
+    if effort:
+        fields["effort"] = None if effort == "default" else effort
+    if mode:
+        fields["permission_mode"] = mode
+    if persona:
+        if persona not in services.personas():
+            raise click.ClickException(f"There is no persona called {persona}. Personas: {', '.join(services.personas())}")
+        fields["persona"] = persona
+    if fields:
+        services.settings.set_chat(**fields)
+    chat_settings = services.settings.chat
+    model = f"{chat_settings['provider']}/{chat_settings['model'] or '(its default model)'}" if chat_settings["provider"] else "the first provider that is ready"
+    click.echo(f"Model: {model}\nEffort: {chat_settings['effort'] or 'default'}\n"
+               f"Mode: {chat_settings['permission_mode']}\nPersona: {chat_settings['persona']}")
+
+
+@main.command()
+@click.argument("provider", type=click.Choice(["claude", "chatgpt"]))
+def login(provider):
+    """Sign in to a subscription with its own app: claude or chatgpt."""
+    if provider == "claude":
+        from .llm.claude_code import _cli_path
+        executable = _cli_path()  # the user's own Claude Code, else the copy inside the SDK package
+        if executable is None:
+            raise click.ClickException("Claude Code was not found. Install it from claude.com/code, or run: "
+                                       "pip install 'jarvis-ai-assistant[claude]'")
+        command = [executable, "auth", "login"]
+    else:
+        from .llm.codex import find_codex
+        executable = find_codex()
+        if executable is None:
+            raise click.ClickException("Codex was not found. Install it: npm i -g @openai/codex")
+        command = [executable, "login"]
+    sys.exit(subprocess.call(command))
 
 
 @main.group()
 def config():
-    """Manage API credentials (stored in ~/.jarvis/credentials.json)."""
-    pass
+    """Read and change settings."""
+
+
+@config.command("path")
+def config_path():
+    """Print where the settings file is."""
+    click.echo(_services().settings.path)
 
 
 @config.command("set")
 @click.argument("provider")
-@click.argument("key", default="api_key")
+@click.argument("field", type=click.Choice(["api_key", "base_url", "model", "label", "context_window", "lean", "acp"]))
 @click.argument("value", required=False)
-def config_set(provider, key, value):
-    """Set an API credential.
+def config_set(provider, field, value):
+    """Set a provider field. With no value, an API key is read without echo.
 
-    \b
-    Examples:
-        jarvis config set chutes api_key YOUR_KEY
-        jarvis config set brave api_key YOUR_KEY
-        jarvis config set goldapi api_key YOUR_KEY
+    Set lean to true or false for claude and chatgpt. Set acp to the command that starts an ACP agent,
+    for example "opencode acp".
     """
-    from .auth.credentials import set_credential
+    import shlex
 
-    if not value:
-        # Read from stdin or prompt
-        value = click.prompt(f"Enter {provider} {key}", hide_input=True)
+    from .llm.catalog import flag
 
-    set_credential(provider, key, value)
-    click.echo(f"✓ Saved {provider}.{key}")
-
-
-@config.command("get")
-@click.argument("provider", required=False)
-def config_get(provider):
-    """Show configured credentials (masked).
-
-    \b
-    Examples:
-        jarvis config get          # Show all
-        jarvis config get chutes   # Show chutes only
-    """
-    from .auth.credentials import get_all_credentials, list_configured_providers
-
-    if provider:
-        creds = get_all_credentials()
-        if provider in creds:
-            click.echo(f"{provider}:")
-            for k, v in creds[provider].items():
-                click.echo(f"  {k}: {v}")
-        else:
-            click.echo(f"No credentials for {provider}")
-    else:
-        providers = list_configured_providers()
-        if not providers:
-            click.echo("No credentials configured.")
-            click.echo("\nSet credentials with:")
-            click.echo("  jarvis config set chutes api_key YOUR_KEY")
-            return
-
-        creds = get_all_credentials()
-        click.echo("Configured credentials:")
-        for p in providers:
-            click.echo(f"  {p}:")
-            for k, v in creds.get(p, {}).items():
-                click.echo(f"    {k}: {v}")
+    services = _services()
+    if services.registry.spec(provider) is None and field not in ("base_url", "acp"):
+        raise click.ClickException(f"{provider} is not a known provider. Add a custom server with: "
+                                   f"jarvis config set {provider} base_url <url>, or an ACP agent with: "
+                                   f"jarvis config set {provider} acp \"<command>\"")
+    if value is None:
+        value = click.prompt(f"{provider} {field}", hide_input=field == "api_key")
+    if field == "context_window":
+        value = int(value)
+    elif field == "lean":
+        value = flag(value)
+    elif field == "acp":
+        value = shlex.split(value, posix=os.name != "nt")
+        if not value:
+            raise click.ClickException("Give the command that starts the agent, for example: opencode acp")
+    services.settings.set_provider(provider, **{field: value})
+    click.echo(f"Saved {provider}.{field} in {services.settings.path}")
 
 
-@config.command("delete")
+@config.command("unset")
 @click.argument("provider")
-@click.argument("key", required=False)
-def config_delete(provider, key):
-    """Delete a credential.
-
-    \b
-    Examples:
-        jarvis config delete chutes           # Delete all chutes creds
-        jarvis config delete chutes api_key   # Delete specific key
-    """
-    from .auth.credentials import delete_credential
-
-    delete_credential(provider, key)
-    if key:
-        click.echo(f"✓ Deleted {provider}.{key}")
+@click.argument("field", required=False)
+def config_unset(provider, field):
+    """Remove one field of a provider, or the whole entry."""
+    services = _services()
+    if field:
+        services.settings.set_provider(provider, **{field: None})
     else:
-        click.echo(f"✓ Deleted all {provider} credentials")
+        services.settings.remove_provider(provider)
+    click.echo("Removed.")
 
 
-@config.command("migrate")
-def config_migrate():
-    """Migrate API keys from environment variables to credentials.json."""
-    from .auth.credentials import migrate_from_env
-
-    migrated = migrate_from_env()
-    if migrated:
-        click.echo("✓ Migrated credentials:")
-        for item in migrated:
-            click.echo(f"  {item}")
-    else:
-        click.echo("No environment variables to migrate.")
-
-@main.command()
-def models():
-    """List available Ollama models."""
-    try:
-        import ollama
-        result = ollama.list()
-
-        # Handle both dict and object response formats
-        models_list = []
-        if hasattr(result, 'models'):
-            models_list = result.models
-        elif isinstance(result, dict) and 'models' in result:
-            models_list = result['models']
-
-        if not models_list:
-            click.echo("No models installed.")
-            click.echo("Install with: ollama pull <model>")
-            return
-
-        click.echo("Available models:")
-        for model in models_list:
-            # Handle both dict and object model formats
-            if hasattr(model, 'model'):
-                name = model.model
-                size = getattr(model, 'size', 0)
-            else:
-                name = model.get('model', model.get('name', 'unknown'))
-                size = model.get('size', 0)
-            size_gb = size / (1024**3)  # Convert to GB
-            click.echo(f"  {name:<30} {size_gb:.1f} GB")
-
-    except Exception as e:
-        click.echo(f"Error: {e}")
-        click.echo("Make sure Ollama is running: ollama serve")
-
-
-@main.command()
-@click.argument('name')
-def persona(name):
-    """Switch to a different persona."""
-    from .assistant import list_personas, load_config, save_config
-
-    available = list_personas()
-    if name not in available:
-        click.echo(f"Unknown persona: {name}")
-        click.echo(f"Available: {', '.join(available)}")
-        return
-
-    config = load_config()
-    config.setdefault("assistant", {})["persona"] = name
-    save_config(config)
-
-    click.echo(f"Persona set to: {name}")
-    click.echo("This will take effect in the next session.")
-
-
-@main.command()
-def personas():
-    """List available personas."""
-    from .assistant import list_personas
-
-    click.echo("Available personas:")
-    for p in list_personas():
-        click.echo(f"  - {p}")
-
-
-@main.command()
-def facts():
-    """Show stored facts about you."""
-    from . import get_data_dir
-
-    facts_path = get_data_dir() / "memory" / "facts.md"
-    if facts_path.exists():
-        click.echo(facts_path.read_text())
-    else:
-        click.echo("No facts stored yet.")
-        click.echo(f"Facts will be saved to: {facts_path}")
-
-
-# ============== User Management Commands ==============
-
-@main.group()
-def user():
-    """Manage user accounts."""
-    pass
-
-
-@user.command("create")
-@click.option("--email", "-e", prompt="Email", help="User email address")
-@click.option("--password", "-p", prompt="Password", hide_input=True, confirmation_prompt=True, help="User password")
-@click.option("--name", "-n", prompt="Name", default="", help="Display name (optional)")
-def user_create(email, password, name):
-    """Create a new user account.
-
-    \b
-    Examples:
-        jarvis user create
-        jarvis user create -e user@example.com -p secret -n "John"
-    """
-    from .auth.db import init_auth_tables, create_user, get_user_by_email
-    from .auth.security import hash_password
-
-    init_auth_tables()
-
-    # Check if user already exists
-    existing = get_user_by_email(email)
-    if existing:
-        click.echo(f"Error: User with email '{email}' already exists.")
-        sys.exit(1)
-
-    # Basic email validation
-    if "@" not in email or "." not in email.split("@")[-1]:
-        click.echo("Error: Invalid email address.")
-        sys.exit(1)
-
-    # Create user with email_verified=True
-    password_hash = hash_password(password)
-    user_data = create_user(
-        email=email,
-        password_hash=password_hash,
-        name=name or None,
-        auth_provider="email",
-        email_verified=True,
-    )
-
-    click.echo(f"\nUser created successfully.")
-    click.echo(f"  Email:    {user_data['email']}")
-    click.echo(f"  Name:     {user_data.get('name') or '(none)'}")
-    click.echo(f"  ID:       {user_data['id']}")
-    click.echo(f"  Verified: Yes")
-
-
-@user.command("list")
-def user_list():
-    """List all user accounts."""
-    from .auth.db import init_auth_tables
-    from .auth.models import SessionLocal, User
-
-    init_auth_tables()
-
-    with SessionLocal() as db:
-        users = db.query(User).order_by(User.created_at).all()
-        if not users:
-            click.echo("No users found.")
-            return
-
-        click.echo(f"{'Email':<35} {'Name':<20} {'Verified':<10} {'Created'}")
-        click.echo("-" * 90)
-        for u in users:
-            verified = "Yes" if u.email_verified else "No"
-            created = u.created_at.strftime("%Y-%m-%d") if u.created_at else "?"
-            click.echo(f"{u.email:<35} {(u.name or ''):<20} {verified:<10} {created}")
-
-
-@user.command("delete")
-@click.argument("email")
-@click.option("--yes", "-y", is_flag=True, help="Skip confirmation")
-def user_delete(email, yes):
-    """Delete a user account by email.
-
-    \b
-    Example:
-        jarvis user delete user@example.com
-    """
-    from .auth.db import init_auth_tables, get_user_by_email
-    from .auth.models import SessionLocal, User
-
-    init_auth_tables()
-
-    user_data = get_user_by_email(email)
-    if not user_data:
-        click.echo(f"Error: No user found with email '{email}'.")
-        sys.exit(1)
-
-    if not yes:
-        if not click.confirm(f"Delete user '{email}'? This cannot be undone."):
-            click.echo("Cancelled.")
-            return
-
-    with SessionLocal() as db:
-        db.query(User).filter(User.email == email).delete()
-        db.commit()
-
-    click.echo(f"User '{email}' deleted.")
-
-
-@user.command("passwd")
-@click.argument("email")
-@click.option("--password", "-p", prompt="New password", hide_input=True, confirmation_prompt=True, help="New password")
-def user_passwd(email, password):
-    """Reset a user's password.
-
-    \b
-    Examples:
-        jarvis user passwd user@example.com
-        jarvis user passwd user@example.com -p newpass
-    """
-    from .auth.db import init_auth_tables, get_user_by_email
-    from .auth.security import hash_password
-    from .auth.models import SessionLocal, User
-
-    init_auth_tables()
-
-    existing = get_user_by_email(email)
-    if not existing:
-        click.echo(f"Error: No user found with email '{email}'.")
-        sys.exit(1)
-
-    hashed = hash_password(password)
-    with SessionLocal() as db:
-        db.query(User).filter(User.email == email).update({"password_hash": hashed})
-        db.commit()
-
-    click.echo(f"Password updated for '{email}'.")
-
-
-@user.command("rename")
-@click.argument("email")
-@click.option("--name", "-n", prompt="New name", help="New display name")
-def user_rename(email, name):
-    """Change a user's display name.
-
-    \b
-    Examples:
-        jarvis user rename user@example.com
-        jarvis user rename user@example.com -n "New Name"
-    """
-    from .auth.db import init_auth_tables, get_user_by_email
-    from .auth.models import SessionLocal, User
-
-    init_auth_tables()
-
-    existing = get_user_by_email(email)
-    if not existing:
-        click.echo(f"Error: No user found with email '{email}'.")
-        sys.exit(1)
-
-    with SessionLocal() as db:
-        db.query(User).filter(User.email == email).update({"name": name})
-        db.commit()
-
-    click.echo(f"Name updated to '{name}' for '{email}'.")
-
-
-@user.command("email")
-@click.argument("old_email")
-@click.option("--new-email", "-e", prompt="New email", help="New email address")
-def user_email(old_email, new_email):
-    """Change a user's email address.
-
-    \b
-    Examples:
-        jarvis user email old@example.com
-        jarvis user email old@example.com -e new@example.com
-    """
-    from .auth.db import init_auth_tables, get_user_by_email
-    from .auth.models import SessionLocal, User
-
-    init_auth_tables()
-
-    existing = get_user_by_email(old_email)
-    if not existing:
-        click.echo(f"Error: No user found with email '{old_email}'.")
-        sys.exit(1)
-
-    # Check new email isn't taken
-    conflict = get_user_by_email(new_email)
-    if conflict:
-        click.echo(f"Error: Email '{new_email}' is already in use.")
-        sys.exit(1)
-
-    if "@" not in new_email or "." not in new_email.split("@")[-1]:
-        click.echo("Error: Invalid email address.")
-        sys.exit(1)
-
-    with SessionLocal() as db:
-        db.query(User).filter(User.email == old_email).update({"email": new_email})
-        db.commit()
-
-    click.echo(f"Email changed from '{old_email}' to '{new_email}'.")
-
-
-def _launch_cli(reasoning_level: str = None):
-    """Launch interactive CLI mode."""
-    from .assistant import run_cli
-    run_cli(reasoning_level=reasoning_level)
-
-
-def _launch_dev(port: int):
-    """Launch full dev environment - backend + frontend together."""
-    import subprocess
-    import signal
-    import os
-
-    # Find web directory
-    web_dir = Path(__file__).parent.parent / "web"
-    if not web_dir.exists():
-        click.echo("Error: web/ directory not found")
-        sys.exit(1)
-
-    # Kill any existing processes on the ports first
-    subprocess.run(f"lsof -ti:{port} | xargs kill -9 2>/dev/null", shell=True)
-    subprocess.run("lsof -ti:3000 | xargs kill -9 2>/dev/null", shell=True)
-
-    click.echo("🚀 Starting Jarvis Dev Environment")
-    click.echo(f"   Backend:  http://localhost:{port}")
-    click.echo(f"   Frontend: http://localhost:3000")
-    click.echo("   Press Ctrl+C to stop\n")
-
-    processes = []
-
-    def cleanup():
-        """Kill all processes by port - most reliable on macOS."""
-        # Kill by port
-        subprocess.run(f"lsof -ti:{port} | xargs kill -9 2>/dev/null", shell=True)
-        subprocess.run("lsof -ti:3000 | xargs kill -9 2>/dev/null", shell=True)
-        # Also terminate our tracked processes
-        for p in processes:
-            if p.poll() is None:
-                p.kill()
-
-    try:
-        # Start backend
-        backend = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "jarvis.ui:create_app",
-             "--host", "0.0.0.0", "--port", str(port),
-             "--reload", "--reload-dir", "jarvis", "--factory"],
-            cwd=Path(__file__).parent.parent
-        )
-        processes.append(backend)
-
-        # Start frontend
-        frontend = subprocess.Popen(
-            ["npm", "run", "dev"],
-            cwd=web_dir
-        )
-        processes.append(frontend)
-
-        # Wait for either to exit
-        while all(p.poll() is None for p in processes):
-            try:
-                processes[0].wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                pass
-
-    except KeyboardInterrupt:
-        click.echo("\n\nShutting down...")
-    finally:
-        cleanup()
-        click.echo("Done.")
-
-
-def _launch_voice_mode():
-    """Launch voice input mode."""
-    try:
-        from .voice import run_voice_mode
-        run_voice_mode()
-    except ImportError:
-        click.echo("Voice dependencies not installed.")
-        click.echo("Install with: pip install jarvis-ai-assistant[voice]")
-        sys.exit(1)
-
-
-def _launch_daemon():
-    """Launch background daemon."""
-    click.echo("Daemon mode not yet implemented.")
-    click.echo("Coming soon: Telegram bot, scheduled tasks, etc.")
-    sys.exit(1)
-
-
-# ============== Knowledge Base Commands ==============
+# --- knowledge, skills, memory, sessions ----------------------------------------
 
 @main.group()
 def knowledge():
-    """Manage the RAG knowledge base."""
-    pass
+    """Your own documents, searchable by Jarvis."""
 
 
 @knowledge.command("add")
-@click.argument("path")
-@click.option("--recursive", "-r", is_flag=True, help="Recursively add directory contents")
-def knowledge_add(path, recursive):
-    """Add a file or directory to the knowledge base.
-
-    \b
-    Examples:
-        jarvis knowledge add document.pdf
-        jarvis knowledge add ./docs --recursive
-    """
-    from .knowledge import get_rag_engine
-    from pathlib import Path
-
-    rag = get_rag_engine()
-    p = Path(path)
-
-    if not p.exists():
-        click.echo(f"Error: Path not found: {path}")
-        sys.exit(1)
-
-    if p.is_file():
-        try:
-            chunks = rag.add_file(str(p))
-            click.echo(f"Added {p.name}: {chunks} chunks")
-        except Exception as e:
-            click.echo(f"Error: {e}")
-            sys.exit(1)
-    elif p.is_dir():
-        if not recursive:
-            click.echo("Use --recursive to add directory contents")
-            sys.exit(1)
-        results = rag.add_directory(str(p))
-        success = sum(1 for r in results.values() if r["status"] == "success")
-        click.echo(f"Added {success}/{len(results)} files")
-        for file, result in results.items():
-            status = "OK" if result["status"] == "success" else f"Error: {result.get('error', 'unknown')}"
-            click.echo(f"  {Path(file).name}: {status}")
+@click.argument("path", type=click.Path(exists=True))
+def knowledge_add(path):
+    """Add a file or a folder."""
+    base = _services().knowledge()
+    target = Path(path)
+    results = base.add_dir(target) if target.is_dir() else [base.add_file(target)]
+    for result in results:
+        if result.status != "unchanged":
+            click.echo(f"{result.status:<9} {result.source}" + (f"  ({result.reason})" if result.reason else ""))
+    counts = {status: sum(1 for r in results if r.status == status) for status in ("added", "updated", "unchanged", "skipped")}
+    click.echo(", ".join(f"{count} {status}" for status, count in counts.items() if count) or "Nothing to add.")
+    if base.last_warning:
+        click.secho(base.last_warning, fg="yellow")
 
 
 @knowledge.command("list")
 def knowledge_list():
-    """List all sources in the knowledge base."""
-    from .knowledge import get_rag_engine
-
-    rag = get_rag_engine()
-    sources = rag.list_sources()
-
-    if not sources:
-        click.echo("Knowledge base is empty.")
-        return
-
-    total = rag.count()
-    click.echo(f"Knowledge base: {total} chunks from {len(sources)} sources\n")
-
-    for src in sources:
-        click.echo(f"  {src['source']}: {src['chunks']} chunks")
+    """List the indexed sources."""
+    base = _services().knowledge()
+    for source in base.list_sources():
+        click.echo(f"{source.chunks:>5} chunks  {source.source}")
+    stats = base.stats()
+    click.secho(f"{stats['sources']} sources, {stats['chunks']} chunks, "
+                f"embeddings: {stats['embedding_model'] or 'off (keyword search only)'}", dim=True)
 
 
 @knowledge.command("search")
-@click.argument("query")
-@click.option("--limit", "-n", default=5, help="Number of results")
-def knowledge_search(query, limit):
-    """Search the knowledge base.
-
-    \b
-    Examples:
-        jarvis knowledge search "how to deploy"
-        jarvis knowledge search "API authentication" -n 10
-    """
-    from .knowledge import get_rag_engine
-
-    rag = get_rag_engine()
-    results = rag.search(query, n_results=limit)
-
-    if not results:
-        click.echo("No results found.")
-        return
-
-    click.echo(f"Found {len(results)} results:\n")
-    for i, doc in enumerate(results, 1):
-        click.echo(f"[{i}] {doc['source']} (distance: {doc['distance']:.4f})")
-        # Show first 200 chars
-        preview = doc["content"][:200].replace("\n", " ")
-        click.echo(f"    {preview}...")
-        click.echo()
+@click.argument("query", nargs=-1, required=True)
+def knowledge_search(query):
+    """Search the knowledge base."""
+    for hit in _services().knowledge().search(" ".join(query)):
+        click.secho(f"{hit.source}" + (f"  ({hit.heading})" if hit.heading else ""), bold=True)
+        click.echo("  " + " ".join(hit.text.split())[:300])
 
 
 @knowledge.command("remove")
 @click.argument("source")
-@click.option("--yes", "-y", is_flag=True, help="Skip confirmation")
-def knowledge_remove(source, yes):
-    """Remove a source from the knowledge base.
+def knowledge_remove(source):
+    """Remove one source from the index. The file itself is not touched."""
+    click.echo("Removed." if _services().knowledge().remove(source) else "There is no such source.")
 
-    \b
-    Examples:
-        jarvis knowledge remove document.pdf
-    """
-    from .knowledge import get_rag_engine
 
-    rag = get_rag_engine()
+@knowledge.command("reembed")
+def knowledge_reembed():
+    """Compute embeddings again, after `knowledge.embeddings` changed."""
+    from .knowledge import KnowledgeError
+    try:
+        click.echo(f"Embedded {_services().knowledge().reembed()} chunks.")
+    except KnowledgeError as exc:
+        raise click.ClickException(str(exc)) from exc
 
-    if not yes:
-        confirm = click.confirm(f"Remove all chunks from '{source}'?")
-        if not confirm:
-            click.echo("Cancelled.")
+
+@main.group()
+def skills():
+    """Procedures Jarvis can load on demand."""
+
+
+@skills.command("list")
+def skills_list():
+    """List the installed skills."""
+    found = _services().skills.list()
+    for skill in found:
+        click.echo(f"{skill.name:<24} {skill.description}")
+    if not found:
+        click.echo("No skills yet. Jarvis writes them as it works, or add one: jarvis skills add <folder or git URL>")
+
+
+@skills.command("search")
+@click.argument("query", nargs=-1, required=True)
+def skills_search(query):
+    """Search the public skill registry (GitHub repositories tagged as agent skills)."""
+    from .runtime.memory import MemoryError_, search_registry
+    try:
+        results = search_registry(" ".join(query))
+    except MemoryError_ as exc:
+        raise click.ClickException(str(exc)) from exc
+    for row in results:
+        click.secho(f"{row['name']}  ★ {row['stars']}", bold=True)
+        click.echo(f"  {row['description']}")
+        click.secho(f"  jarvis skills add {row['url']}", dim=True)
+    if not results:
+        click.echo("Nothing found.")
+
+
+@skills.command("add")
+@click.argument("source")
+def skills_add(source):
+    """Install a skill from a folder that holds SKILL.md, or from a git URL."""
+    services = _services()
+    root = services.root / "skills"
+    if source.startswith(("http://", "https://", "git@")):
+        name = source.rstrip("/").split("/")[-1].removesuffix(".git")
+        target = root / name
+        if target.exists():
+            raise click.ClickException(f"{target} already exists.")
+        if subprocess.call(["git", "clone", "--depth", "1", source, str(target)]) != 0:
+            raise click.ClickException("git clone failed.")
+    else:
+        folder = Path(source).expanduser().resolve()
+        if not (folder / "SKILL.md").exists():
+            raise click.ClickException(f"{folder} has no SKILL.md.")
+        target = root / folder.name
+        if target.exists():
+            raise click.ClickException(f"{target} already exists.")
+        shutil.copytree(folder, target)
+    found = [s.name for s in services.skills.list() if target in s.path.parents]
+    click.echo(f"Installed {', '.join(found) or 'no skill (no SKILL.md found)'} in {target}")
+    click.secho("A skill is a set of instructions Jarvis will follow. Read it before you rely on it.", dim=True)
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+def connectors(ctx):
+    """Show the MCP servers set under `connectors` in settings, and their tools."""
+    if ctx.invoked_subcommand is not None:
+        return
+    services = _services()
+
+    async def check():
+        await services.connectors.ensure_started()
+        return services.connectors.status(), [tool.name for tool in services.connectors.tools()]
+
+    status, names = _run(_closing(services, check()))
+    if not status:
+        click.echo(f"No connectors. Add one under `connectors:` in {services.settings.path}, for example:\n\n"
+                   "connectors:\n  files:\n    command: npx\n    args: [-y, \"@modelcontextprotocol/server-filesystem\", \".\"]\n"
+                   "  remote:\n    url: https://example.com/mcp")
+        return
+    for row in status:
+        mark = click.style("●", fg="green") if row["ready"] else click.style("○", dim=True)
+        click.echo(f"{mark} {row['name']:<16} {row['tools']} tools  {row['error'] or row['target']}")
+    for name in names:
+        click.secho(f"    {name}", dim=True)
+
+
+def _pairs(values: tuple[str, ...], separator: str, what: str) -> dict[str, str]:
+    out = {}
+    for value in values:
+        key, found, rest = value.partition(separator)
+        if not found or not key.strip():
+            raise click.BadParameter(f"{value!r} is not {what}.")
+        out[key.strip()] = rest.strip()
+    return out
+
+
+@connectors.command("add")
+@click.argument("name")
+@click.option("--command", "command_", help="Program that starts the server (stdio)")
+@click.option("--arg", "args", multiple=True, help="An argument for the program. Repeat for each one; use --arg=-y for a dash.")
+@click.option("--env", multiple=True, help="KEY=VALUE for the program's environment. Repeatable.")
+@click.option("--url", help="Address of a streamable HTTP server")
+@click.option("--header", multiple=True, help="'Name: value' sent to the URL. Repeatable.")
+def connectors_add(name, command_, args, env, url, header):
+    """Add an MCP server, or replace one with the same name."""
+    from .runtime.connectors import NAME, connector_entry, probe
+    if not NAME.match(name):
+        raise click.BadParameter("A connector name is letters, digits, hyphens and underscores.", param_hint="NAME")
+    if url and (args or env):
+        raise click.UsageError("--arg and --env go with --command, not --url.")
+    if command_ and header:
+        raise click.UsageError("--header goes with --url, not --command.")
+    try:
+        entry = connector_entry(command_, list(args), _pairs(env, "=", "KEY=VALUE"), url, _pairs(header, ":", "'Name: value'"))
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
+    services = _services()
+    section = services.settings.section("connectors")
+    replaced = name in section
+    section[name] = entry
+    services.settings.set_section("connectors", section)
+    click.echo(f"{'Replaced' if replaced else 'Added'} the connector {name}.")
+    result = _run(probe(name, entry))
+    if result["ready"]:
+        click.echo(f"It connects and has {len(result['tools'])} tools.")
+    else:
+        click.secho(f"It does not connect yet: {result['error']}", fg="yellow")
+
+
+@connectors.command("remove")
+@click.argument("name")
+def connectors_remove(name):
+    """Remove an MCP server from settings."""
+    services = _services()
+    section = services.settings.section("connectors")
+    if name not in section:
+        raise click.ClickException(f"There is no connector called {name}.")
+    del section[name]
+    services.settings.set_section("connectors", section)
+    click.echo(f"Removed the connector {name}.")
+
+
+@main.command("browser-use")
+@click.option("--remove", is_flag=True, help="Disconnect Browser Pilot from Jarvis. Browser Pilot stays installed.")
+@click.option("--port", type=int, default=None, help="Port of the Browser Pilot bridge (default 8790)")
+@click.option("--name", default="browser", show_default=True, help="Name of the connector")
+def browser_use(remove, port, name):
+    """Let Jarvis see and use web pages in Chrome through Browser Pilot, and install Browser Pilot if needed."""
+    from .runtime import connectors as mcp
+    services = _services()
+    section = services.settings.section("connectors")
+    if remove:
+        if section.pop(name, None) is None:
+            raise click.ClickException(f"There is no connector called {name}.")
+        services.settings.set_section("connectors", section)
+        click.echo(f"Removed the connector {name}. Browser Pilot itself is still installed.")
+        return
+
+    port = port or int(os.environ.get("BROWSER_PILOT_PORT") or mcp.BROWSER_PILOT_PORT)
+    url = mcp.browser_pilot_url(port)
+    entry = mcp.connector_entry(url=url)
+    token = os.environ.get("BROWSER_PILOT_TOKEN")
+    if token:
+        entry["headers"] = {"Authorization": f"Bearer {token}"}
+
+    # 1 and 2: use the installed bridge, or install Browser Pilot after a yes.
+    download = services.root / "browser-pilot"
+    installed_now = False
+    if not mcp.browser_pilot_bridge().exists() and not _run(mcp.probe(name, entry))["ready"]:
+        _install_browser_pilot(mcp.BROWSER_PILOT_REPOSITORY, download)
+        installed_now = True
+
+    # 3: the connector.
+    section[name] = entry
+    services.settings.set_section("connectors", section)
+    click.echo(f"Saved Browser Pilot at {url} as the connector {name}.")
+    if token:
+        click.echo("The bridge password from BROWSER_PILOT_TOKEN is saved with it in your settings file.")
+
+    # 4: check it.
+    result = _run(mcp.probe(name, entry, call="status"))
+    if not result["ready"] and installed_now:
+        time.sleep(3)  # the new bridge takes a moment to start
+        result = _run(mcp.probe(name, entry, call="status"))
+    if not result["ready"]:
+        click.secho(f"The bridge does not answer at {url}: {result['error']}", fg="yellow")
+        bridge = mcp.browser_pilot_bridge()
+        click.echo(f"Start it, then run this command again:\n\n  python3 {bridge if bridge.exists() else 'bridge/bridge.py'} "
+                   f"--port {port}")
+        sys.exit(1)
+    click.echo(f"It connects, with these tools: {', '.join(result['tools'])}")
+    if result["output"]:
+        click.secho(result["output"].strip(), dim=True)
+
+    # 5: the step only the user can do.
+    folder = download / "extension" if (download / "extension").is_dir() else None
+    click.echo("\nOne step is left, in Chrome, if you have not done it yet:")
+    click.echo("  1. Open chrome://extensions.")
+    click.echo("  2. Switch on Developer mode, at the top right.")
+    click.echo(f"  3. Choose Load unpacked, and pick the folder {folder}." if folder else
+               "  3. Choose Load unpacked, and pick the extension folder in your Browser Pilot download.")
+    click.echo("Then ask Jarvis to look something up on a website. It works in a tab group of its own.")
+
+
+def _install_browser_pilot(repository: str | None, target: Path) -> None:
+    """Clone Browser Pilot and run its own install script, after the user says yes. Stops on any failure."""
+    if not repository:
+        click.echo("Browser Pilot is not installed, and its README names no public address to download it from.")
+        click.echo("Install it by hand with the steps in its README, which start the bridge and load the Chrome extension. "
+                   "Then run this command again.")
+        click.secho("If the bridge runs on another port, run: jarvis browser-use --port <port>", dim=True)
+        sys.exit(1)
+    if shutil.which("git") is None:
+        raise click.ClickException("Installing Browser Pilot needs git. Install git, then run this command again.")
+    windows = sys.platform.startswith("win")
+    click.echo("Browser Pilot is not installed. Jarvis is about to:")
+    click.echo(f"  1. Download it with: git clone --depth 1 {repository} {target}")
+    if windows:
+        click.echo("  2. Nothing more, because Browser Pilot has no installer for Windows. You start its bridge yourself.")
+    else:
+        click.echo("  2. Run its own install script, scripts/install.sh. It copies the bridge to "
+                   "~/.local/share/browser-pilot and starts it each time you log in.")
+    if not click.confirm("Go ahead?", default=False):
+        click.echo("Nothing was installed.")
+        sys.exit(1)
+    if not target.exists() and subprocess.call(["git", "clone", "--depth", "1", repository, str(target)]) != 0:
+        raise click.ClickException("git clone failed. Nothing else was changed.")
+    if windows:
+        click.echo(f"Start the bridge and leave it running:\n\n  python {target / 'bridge' / 'bridge.py'}\n\n"
+                   "Then run this command again.")
+        sys.exit(1)
+    if subprocess.call(["sh", str(target / "scripts" / "install.sh")], cwd=str(target)) != 0:
+        raise click.ClickException("The Browser Pilot install script failed. Its output is above.")
+
+
+@main.group()
+def computer():
+    """Let Jarvis see the screen and use the mouse and keyboard. Off until you enable it."""
+
+
+def _set_computer(enabled: bool) -> Any:
+    services = _services()
+    section = services.settings.section("computer")
+    section["enabled"] = enabled
+    services.settings.set_section("computer", section)
+    return services
+
+
+@computer.command("enable")
+def computer_enable():
+    """Turn computer use on."""
+    from .runtime import computer as screen
+    _set_computer(True)
+    click.echo("Computer use is on. Jarvis can now ask to see the screen and to use the mouse and keyboard.")
+    click.echo("In auto mode it asks you first. If you move the mouse while it works, it pauses.")
+    try:
+        import mss  # noqa: F401
+        import pyautogui  # noqa: F401
+    except ImportError:
+        click.secho(f"It needs extra packages first: {screen.INSTALL}", fg="yellow")
+    except Exception:  # pyautogui fails on import without a display; `jarvis computer check` explains
+        pass
+    click.echo("Check that it works: jarvis computer check")
+
+
+@computer.command("disable")
+def computer_disable():
+    """Turn computer use off."""
+    _set_computer(False)
+    click.echo("Computer use is off.")
+
+
+@computer.command("check")
+def computer_check():
+    """Take one screenshot and report the scale and the permissions. Clicks and types nothing."""
+    from .runtime import computer as screen
+    services = _services()
+    click.echo(f"Computer use is {'on' if screen.is_enabled(services.settings.section('computer')) else 'off'}.")
+    try:
+        report = screen.check()
+    except screen.SetupError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except Exception as exc:  # a capture failure: say what failed, never a traceback
+        raise click.ClickException(f"The screenshot failed: {exc}") from exc
+    width, height = report["display"]
+    click.echo(f"Main display: {width:g}x{height:g} at ({report['origin'][0]:g}, {report['origin'][1]:g}), "
+               f"captured at {report['captured'][0]}x{report['captured'][1]} pixels (scale {report['native_scale']:g}).")
+    click.echo(f"Screenshot for the model: {report['screenshot'][0]}x{report['screenshot'][1]} pixels, "
+               f"{report['scale'][0]:.3f} pixels per screen unit.")
+    states = {True: "yes", False: "no", None: "unknown"}
+    if report["platform"] == "darwin":
+        click.echo(f"Screen Recording permitted: {states[report['screen_permitted']]}")
+    click.echo(f"Input control permitted: {states[report['input_permitted']]}")
+    for problem in report["problems"]:
+        click.secho(problem, fg="yellow")
+
+
+_GWSCLI_LOGIN = ["auth", "login", "calendar"]  # the gwscli sign-in, with access to Google Calendar only
+_GWSCLI_GUIDE = "https://developers.google.com/workspace/guides/workspace-cli"
+_GWSCLI_PERSONAL = ("https://console.cloud.google.com/auth/overview/personal"
+                    "?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true")
+_CALENDAR_GUIDE = "https://github.com/rezaulhreza/jarvis/blob/main/docs/calendar.md"
+
+
+def _calendar_state() -> tuple[str, str, str]:
+    """Where Google Calendar through gwscli stands: (state, what to say, what gwscli printed). Changes nothing."""
+    executable = shutil.which("gwscli")
+    if executable is None:
+        return "missing", "gwscli, the Google Workspace command-line tool, is not installed.", ""
+    try:  # `gwscli auth status` shows the scopes the user granted
+        result = subprocess.run([executable, "auth", "status"], capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "unknown", f"gwscli did not answer ({exc}).", ""
+    output = (result.stdout + "\n" + result.stderr).strip()
+    if result.returncode != 0:
+        return "not_signed_in", "gwscli is installed, but it is not signed in to Google.", output
+    if "calendar" not in output.lower():
+        return "no_calendar", "gwscli is signed in, but without access to the calendar.", output
+    return "ready", "gwscli is signed in with access to the calendar.", output
+
+
+def _echo_gwscli(output: str) -> None:
+    if output:
+        click.secho("gwscli auth status says:\n" + "\n".join("  " + line for line in output.splitlines()), dim=True)
+
+
+@main.group()
+def calendar():
+    """Google Calendar through gwscli, the Google Workspace command-line tool."""
+
+
+@calendar.command("status")
+def calendar_status():
+    """Say whether gwscli is installed and signed in. Changes nothing."""
+    state, message, output = _calendar_state()
+    click.echo(message)
+    _echo_gwscli(output)
+    if state == "ready":
+        click.echo("Ask Jarvis what is on your calendar.")
+        return
+    click.echo("Next: jarvis calendar setup")
+    sys.exit(1)
+
+
+@calendar.command("setup")
+def calendar_setup():
+    """Show the steps to connect Google Calendar, and offer to run the gwscli sign-in."""
+    state, message, output = _calendar_state()
+    click.echo(message)
+    if state == "ready":
+        click.echo("Calendar is ready. Ask Jarvis what is on your calendar.")
+        return
+    if state == "missing":
+        click.echo("\nInstall gwscli with Google's install script, then run `jarvis calendar setup` again.\n"
+                   "  macOS or Linux:  curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash\n"
+                   "  Windows, in PowerShell:\n"
+                   "    iex ((New-Object Net.WebClient).DownloadString('https://dl.google.com/workspace-cli/install.ps1'))\n"
+                   f"Google's guide, with the other ways to install: {_GWSCLI_GUIDE}")
+    elif state in ("not_signed_in", "no_calendar"):
+        _echo_gwscli(output)
+        executable = shutil.which("gwscli") or "gwscli"
+        if state == "not_signed_in":
+            click.echo("\ngwscli signs in with a Google sign-in client of your own. To make one:\n"
+                       f"  1. Open {_GWSCLI_PERSONAL}\n"
+                       "  2. Choose a Google Cloud project, or create one.\n"
+                       "  3. Click Create Client, and download the client file.\n"
+                       "Then register the file with `gwscli auth setup`, which asks for the path to the file.\n"
+                       "If you registered a file before, skip this: `gwscli auth setup` removes the earlier sign-in.")
+            if click.confirm("Run `gwscli auth setup` now?", default=True):
+                code = subprocess.call([executable, "auth", "setup"])
+                if code != 0:
+                    sys.exit(code)
+        login = "gwscli " + " ".join(_GWSCLI_LOGIN)
+        click.echo(f"\nThe sign-in is `{login}`. It prints a link. Open the link in your browser, choose your "
+                   "Google account, and allow access to the calendar.")
+        if click.confirm(f"Run `{login}` now?", default=True):
+            code = subprocess.call([executable, *_GWSCLI_LOGIN])
+            if code != 0:
+                sys.exit(code)
+            click.echo(_calendar_state()[1])
             return
+    click.echo(f"\nThe full guide: {_CALENDAR_GUIDE}")
 
-    deleted = rag.delete_source(source)
-    click.echo(f"Deleted {deleted} chunks from {source}")
-
-
-@knowledge.command("clear")
-@click.option("--yes", "-y", is_flag=True, help="Skip confirmation")
-def knowledge_clear(yes):
-    """Clear the entire knowledge base."""
-    from .knowledge import get_rag_engine
-
-    if not yes:
-        confirm = click.confirm("Clear ALL documents from knowledge base?")
-        if not confirm:
-            click.echo("Cancelled.")
-            return
-
-    rag = get_rag_engine()
-    deleted = rag.clear()
-    click.echo(f"Cleared {deleted} chunks from knowledge base")
-
-
-@knowledge.command("sync")
-@click.option("--projects", is_flag=True, help="Sync project README files from Developer folder")
-@click.option("--personal", is_flag=True, help="Sync personal documents from ~/.jarvis/knowledge/personal/")
-@click.option("--docs", is_flag=True, help="Sync Jarvis docs and shared documents")
-def knowledge_sync(projects, personal, docs):
-    """Sync knowledge base with configured sources.
-
-    \b
-    Examples:
-        jarvis knowledge sync              # Sync docs (default)
-        jarvis knowledge sync --personal   # Sync only personal knowledge
-        jarvis knowledge sync --projects   # Sync only project READMEs
-        jarvis knowledge sync --docs --personal  # Sync both
-    """
-    from .knowledge import get_rag_engine
-    from pathlib import Path
-
-    rag = get_rag_engine()
-
-    # If no flags specified, default to docs
-    if not projects and not personal and not docs:
-        docs = True
-
-    # Sync Jarvis documentation (architecture, AI concepts)
-    if docs:
-        docs_dir = Path(__file__).parent.parent / "docs"
-        if docs_dir.exists():
-            click.echo(f"Syncing Jarvis docs from {docs_dir}...")
-            results = rag.add_directory(str(docs_dir))
-            success = sum(1 for r in results.values() if r["status"] == "success")
-            click.echo(f"  Added {success} documentation files")
-
-        # Sync knowledge/documents folder (shared, in git)
-        shared_docs = Path(__file__).parent.parent / "knowledge" / "documents"
-        if shared_docs.exists():
-            click.echo(f"Syncing shared documents from {shared_docs}...")
-            results = rag.add_directory(str(shared_docs))
-            success = sum(1 for r in results.values() if r["status"] == "success")
-            click.echo(f"  Added {success} shared documents")
-
-    # Sync personal documents (outside git, in ~/.jarvis/)
-    if personal:
-        personal_dir = Path.home() / ".jarvis" / "knowledge" / "personal"
-        if personal_dir.exists():
-            click.echo(f"Syncing personal knowledge from {personal_dir}...")
-            results = rag.add_directory(str(personal_dir))
-            success = sum(1 for r in results.values() if r["status"] == "success")
-            click.echo(f"  Added {success} personal documents")
-        else:
-            click.echo(f"Personal knowledge directory not found: {personal_dir}")
-            click.echo("  Create it and add .txt/.md/.pdf files to sync personal knowledge")
-
-    # Sync project READMEs
-    if projects:
-        dev_dir = Path.home() / "Developer"
-        if dev_dir.exists():
-            click.echo(f"Scanning projects in {dev_dir}...")
-            readme_count = 0
-            for project_dir in dev_dir.iterdir():
-                if not project_dir.is_dir():
-                    continue
-                readme = project_dir / "README.md"
-                if readme.exists():
-                    try:
-                        content = readme.read_text()
-                        if len(content) > 100:  # Skip tiny READMEs
-                            rag.add_document(
-                                content,
-                                f"project:{project_dir.name}",
-                                {"type": "project", "path": str(project_dir)}
-                            )
-                            readme_count += 1
-                    except Exception:
-                        pass
-            click.echo(f"  Added {readme_count} project READMEs")
-
-    click.echo(f"\nTotal: {rag.count()} chunks in knowledge base")
-
-
-# ============== Integration Commands ==============
 
 @main.group()
 def telegram():
-    """Telegram bot integration commands."""
-    pass
+    """Use Jarvis from Telegram. Only the people on the allow list can use the bot."""
+
+
+def _telegram_allow(services, user_id: int) -> None:
+    section = services.settings.section("telegram")
+    users = [int(item) for item in section.get("allowed_users") or [] if str(item).strip().lstrip("-").isdigit()]
+    if user_id not in users:
+        users.append(user_id)
+    section["allowed_users"] = users
+    services.settings.set_section("telegram", section)
 
 
 @telegram.command("run")
 def telegram_run():
-    """Run the Telegram bot.
-
-    \b
-    Prerequisites:
-        1. Create a bot via @BotFather on Telegram
-        2. Set TELEGRAM_BOT_TOKEN in .env or via:
-           jarvis config set telegram bot_token YOUR_TOKEN
-
-    \b
-    Optional security:
-        Set TELEGRAM_ALLOWED_USERS to comma-separated user IDs
-        to restrict who can use the bot.
-
-    \b
-    Example:
-        jarvis telegram run
-    """
-    import asyncio
-    from .integrations.telegram_bot import TelegramBot
-    from .assistant import Jarvis
-
-    # Check if token is configured
-    import os
-    from .auth.credentials import get_credential
-
-    token = get_credential("telegram", "bot_token") or os.getenv("TELEGRAM_BOT_TOKEN")
+    """Run the bot in the foreground. Press Ctrl+C to stop it."""
+    from .integrations import telegram as bot
+    services = _services()
+    token = bot.bot_token(services.settings)
     if not token:
-        click.echo("❌ Telegram bot token not configured.")
-        click.echo("\nSet it with:")
-        click.echo("  jarvis config set telegram bot_token YOUR_BOT_TOKEN")
-        click.echo("\nOr add to .env:")
-        click.echo("  TELEGRAM_BOT_TOKEN=your_token_here")
-        return
+        raise click.ClickException("There is no bot token yet. Run: jarvis telegram setup")
+    if not bot.allowed_users(services.settings.section("telegram")):
+        click.secho("Nobody is on the allow list yet, so the bot only tells each person their id. "
+                    "Add yourself with: jarvis telegram setup", fg="yellow")
 
-    # Create message handler that uses Jarvis
-    async def handle_message(user_id: str, username: str, text: str) -> str:
-        """Process message through Jarvis."""
-        import asyncio
-        jarvis = Jarvis()
-        # process() is sync, run in executor
-        loop = asyncio.get_event_loop()
-        response = await loop.run_in_executor(None, jarvis.process, text)
-        return response or "I couldn't generate a response."
+    def ready(me):
+        click.echo(f"@{me.get('username')} is running. Press Ctrl+C to stop it.")
 
-    async def run():
-        bot = TelegramBot(token=token, message_handler=handle_message)
-        if not await bot.start():
-            click.echo("❌ Failed to start Telegram bot")
-            return
-
-        click.echo("✅ Telegram bot is running!")
-        click.echo("   Press Ctrl+C to stop\n")
-
-        try:
-            while True:
-                await asyncio.sleep(1)
-        except KeyboardInterrupt:
-            click.echo("\n\nStopping...")
-        finally:
-            await bot.stop()
-
-    asyncio.run(run())
-
-
-@telegram.command("status")
-def telegram_status():
-    """Check Telegram bot configuration status."""
-    import os
-    from .auth.credentials import get_credential
-
-    token = get_credential("telegram", "bot_token") or os.getenv("TELEGRAM_BOT_TOKEN")
-    allowed = get_credential("telegram", "allowed_users") or os.getenv("TELEGRAM_ALLOWED_USERS")
-    chat_id = get_credential("telegram", "chat_id")
-
-    if token:
-        masked = f"{token[:8]}...{token[-4:]}" if len(token) > 12 else "***"
-        click.echo(f"✅ Bot token: {masked}")
-    else:
-        click.echo("❌ Bot token: Not configured")
-
-    if chat_id:
-        click.echo(f"✅ Default chat ID: {chat_id}")
-    else:
-        click.echo("⚠️  Default chat ID: Not set")
-
-    if allowed:
-        click.echo(f"✅ Allowed users: {allowed}")
-    else:
-        click.echo("⚠️  Allowed users: All (not restricted)")
-
-    click.echo("\nRun 'jarvis telegram setup' for interactive configuration")
+    try:
+        _run(bot.serve(services, token, ready))
+    except KeyboardInterrupt:
+        click.echo("Stopped.")
+    except bot.TelegramError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @telegram.command("setup")
 def telegram_setup():
-    """Interactive setup wizard for Telegram bot.
-
-    This will guide you through:
-    1. Creating a bot via @BotFather
-    2. Setting up the bot token
-    3. Getting your chat ID
-    4. Configuring allowed users
-    """
-    import httpx
-    from .auth.credentials import set_credential, get_credential
-
-    click.echo("=" * 50)
-    click.echo("🤖 Telegram Bot Setup Wizard")
-    click.echo("=" * 50)
-    click.echo()
-
-    # Step 1: Bot Token
-    click.echo("STEP 1: Bot Token")
-    click.echo("-" * 30)
-
-    existing_token = get_credential("telegram", "bot_token")
-    if existing_token:
-        masked = f"{existing_token[:8]}...{existing_token[-4:]}"
-        click.echo(f"Current token: {masked}")
-        if not click.confirm("Do you want to change it?", default=False):
-            token = existing_token
-        else:
-            token = None
+    """Connect a bot and put your own Telegram account on the allow list."""
+    from .integrations import telegram as bot
+    services = _services()
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if token:
+        click.echo("Jarvis uses the token in TELEGRAM_BOT_TOKEN.")
     else:
-        token = None
-
-    if not token:
-        click.echo()
-        click.echo("To get a bot token:")
-        click.echo("  1. Open Telegram and search for @BotFather")
-        click.echo("  2. Send /newbot")
-        click.echo("  3. Follow the prompts to name your bot")
-        click.echo("  4. Copy the token (looks like: 123456789:ABCdef...)")
-        click.echo()
-        token = click.prompt("Paste your bot token", hide_input=True)
-
-    # Test the token
-    click.echo("\nTesting token...", nl=False)
+        click.echo("1. In Telegram, open a chat with @BotFather.\n"
+                   "2. Send /newbot and follow the steps. BotFather then sends you a token.")
+        token = click.prompt("Paste the token here (it stays hidden)", hide_input=True).strip()
     try:
-        import httpx
-        resp = httpx.get(f"https://api.telegram.org/bot{token}/getMe", timeout=10)
-        if resp.status_code == 200:
-            data = resp.json()
-            if data.get("ok"):
-                bot_info = data.get("result", {})
-                click.echo(f" ✅ Valid!")
-                click.echo(f"   Bot name: {bot_info.get('first_name')}")
-                click.echo(f"   Username: @{bot_info.get('username')}")
-                set_credential("telegram", "bot_token", token)
-            else:
-                click.echo(" ❌ Invalid token")
-                return
-        else:
-            click.echo(f" ❌ Error: {resp.status_code}")
+        me = _run(bot.check_token(token))
+    except bot.TelegramError as exc:
+        raise click.ClickException(f"Telegram did not accept that token. {exc}") from exc
+    if not os.environ.get("TELEGRAM_BOT_TOKEN"):
+        section = services.settings.section("telegram")
+        section["token"] = token
+        services.settings.set_section("telegram", section)
+        click.echo(f"Saved the token in {services.settings.path}.")
+    click.echo(f"Now send any message to @{me.get('username')} from your own Telegram account. Jarvis waits two minutes.")
+    try:
+        sender = _run(bot.wait_for_sender(token, 120))
+    except bot.TelegramError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if not sender:
+        click.echo("No message arrived. Run this command again, or add an id with: jarvis telegram allow <id>")
+        sys.exit(1)
+    name = " ".join(part for part in (sender.get("first_name"), sender.get("last_name")) if part) or "this person"
+    if click.confirm(f"The message came from {name}, Telegram user id {sender['id']}. Allow this person to use the bot?",
+                     default=True):
+        _telegram_allow(services, int(sender["id"]))
+        click.echo("Done. Start the bot with: jarvis telegram run")
+    else:
+        click.echo("Nobody was added. Add an id later with: jarvis telegram allow <id>")
+
+
+@telegram.command("allow")
+@click.argument("user_id", type=int)
+def telegram_allow(user_id):
+    """Put a Telegram user id on the allow list. The bot shows a stranger their id."""
+    _telegram_allow(_services(), user_id)
+    click.echo(f"Telegram user {user_id} can now use the bot. Restart the bot if it is running.")
+
+
+@telegram.command("status")
+def telegram_status():
+    """Show whether a token is set, who is allowed, and whether Telegram accepts the token."""
+    from .integrations import telegram as bot
+    services = _services()
+    token = bot.bot_token(services.settings)
+    source = "TELEGRAM_BOT_TOKEN" if os.environ.get("TELEGRAM_BOT_TOKEN") else "the settings file"
+    click.echo(f"A token is set in {source}." if token else "There is no token. Run: jarvis telegram setup")
+    users = sorted(bot.allowed_users(services.settings.section("telegram")))
+    click.echo(f"These Telegram users can use the bot: {', '.join(map(str, users))}." if users
+               else "Nobody is on the allow list.")
+    if token:
+        try:
+            me = _run(bot.check_token(token))
+            click.echo(f"Telegram accepts the token. The bot is @{me.get('username')}.")
+        except bot.TelegramError as exc:
+            click.secho(f"Telegram does not accept the token. {exc}", fg="red")
+
+
+@main.command()
+def memory():
+    """Show what Jarvis remembers. The files are plain Markdown you can edit."""
+    services = _services()
+    click.echo(services.memory.prompt() or "Nothing saved yet.")
+    click.secho(f"\nFiles: {services.root / 'memory'}", dim=True)
+
+
+@main.command()
+def usage():
+    """Show subscription limits and the tokens used through Jarvis."""
+    from .runtime.agent import Agent
+    services = _services()
+    report = _run(_closing(services, Agent(services).usage(refresh=True)))
+    for row in report["limits"]:
+        click.secho(row["label"] + (f"  ({row['plan']})" if row.get("plan") else ""), bold=True)
+        for window in row["windows"]:
+            reset = time.strftime("%d %b %H:%M", time.localtime(window["resets_at"])) if window.get("resets_at") else "unknown"
+            click.echo(f"  {window['name']:<14} {window['used'] * 100:>3.0f}% used   resets {reset}")
+        click.secho(f"  as of {time.strftime('%d %b %H:%M', time.localtime(row['at']))}", dim=True)
+    if not report["limits"]:
+        click.echo("No subscription has reported its limits yet. They appear after the first turn.")
+    if report["totals"]:
+        click.secho("\nTokens used through Jarvis", bold=True)
+        for row in report["totals"]:
+            cost = f"   ${row['cost_usd']:.2f}" if row["cost_usd"] else ""
+            click.echo(f"  {row['provider']}/{row['model']:<26} {row['turns']:>4} turns   "
+                       f"{row['input'] + row['cache_read'] + row['cache_write']:>9,} in   {row['output']:>8,} out{cost}")
+
+
+@main.command()
+@click.argument("query", nargs=-1)
+def sessions(query):
+    """List earlier chats. Open one with: jarvis -r <id>"""
+    for session in _services().store.sessions(" ".join(query), limit=30):
+        if session.get("message_count"):
+            when = time.strftime("%d %b %H:%M", time.localtime(session["updated_at"]))
+            click.echo(f"{session['id']}  {when}  {session['title'] or 'Untitled'}")
+
+
+@main.command()
+def projects():
+    """List your projects, which are the folders you opened and the folders your chats work in. Open one with: jarvis -C <path>"""
+    rows = _services().projects.list()
+    if not rows:
+        click.echo("There are no projects yet. Start Jarvis in a folder, or open one with: jarvis -C <path>")
+    for row in rows:
+        when = time.strftime("%d %b %H:%M", time.localtime(row["last_used"])) if row["last_used"] else "never"
+        chats = f"{row['chats']} chat{'' if row['chats'] == 1 else 's'}"
+        branch = row["git_branch"] or "-"
+        click.echo(f"{row['name']:<24} {branch:<20} {chats:>9}  {when}  {row['path']}"
+                   + ("" if row["exists"] else "  (the folder is gone)"))
+
+
+async def _closing(services, awaitable):
+    try:
+        return await awaitable
+    finally:
+        await services.aclose()
+
+
+@main.group()
+def voice():
+    """The built-in voice: speech-to-text and text-to-speech on this computer."""
+
+
+def _megabytes(size: int) -> str:
+    return f"{size / 1_000_000:.0f} MB"
+
+
+@voice.command("setup")
+@click.option("-y", "--yes", is_flag=True, help="Download without asking first")
+def voice_setup(yes):
+    """Download the built-in voice and test it."""
+    from .runtime import local_voice
+
+    if not local_voice.engine_installed():
+        raise click.ClickException("The built-in voice needs the voice extra first. "
+                                   "Install it with: pip install 'jarvis-ai-assistant[voice]'")
+    todo = local_voice.missing()
+    if todo:
+        total = local_voice.download_size(todo)
+        click.echo(f"Jarvis will download these files into {local_voice.root()}:")
+        for item in todo:
+            click.echo(f"  {item.label:<34} {_megabytes(item.size):>7}")
+        click.echo(f"That is {_megabytes(total)} in all. Everything runs on this computer after the download.")
+        if not yes and not click.confirm("Download them now?", default=True):
+            click.echo("Nothing was downloaded.")
             return
-    except Exception as e:
-        click.echo(f" ❌ Error: {e}")
-        return
-
-    # Step 2: Get Chat ID
-    click.echo()
-    click.echo("STEP 2: Get Your Chat ID")
-    click.echo("-" * 30)
-    click.echo()
-    click.echo(f"Now message your bot (@{bot_info.get('username')}) on Telegram.")
-    click.echo("Send any message (like 'hello') to register your chat.")
-    click.echo()
-
-    if click.confirm("Have you sent a message to your bot?", default=True):
-        click.echo("\nFetching your chat ID...", nl=False)
-        try:
-            resp = httpx.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=10)
-            if resp.status_code == 200:
-                data = resp.json()
-                updates = data.get("result", [])
-                if updates:
-                    # Get the most recent message
-                    for update in reversed(updates):
-                        msg = update.get("message", {})
-                        if msg:
-                            chat_id = str(msg.get("chat", {}).get("id"))
-                            user = msg.get("from", {})
-                            username = user.get("username") or user.get("first_name")
-                            click.echo(f" ✅ Found!")
-                            click.echo(f"   Chat ID: {chat_id}")
-                            click.echo(f"   User: {username}")
-
-                            if click.confirm(f"\nSave {chat_id} as your default chat ID?", default=True):
-                                set_credential("telegram", "chat_id", chat_id)
-                                click.echo("   ✅ Saved!")
-
-                            if click.confirm(f"Restrict bot to only your user ID ({chat_id})?", default=True):
-                                set_credential("telegram", "allowed_users", chat_id)
-                                click.echo("   ✅ Access restricted to you only!")
-                            break
-                else:
-                    click.echo(" ⚠️  No messages found")
-                    click.echo("   Make sure you sent a message to the bot, then try again.")
-            else:
-                click.echo(f" ❌ Error: {resp.status_code}")
-        except Exception as e:
-            click.echo(f" ❌ Error: {e}")
+        received: dict[str, int] = {}
+        with click.progressbar(length=total, label="Downloading", show_percent=True, show_eta=True) as bar:
+            def progress(item, done):
+                bar.update(done - received.get(item.target, 0))
+                received[item.target] = done
+            try:
+                local_voice.download(todo, progress)
+            except local_voice.VoiceError as exc:
+                raise click.ClickException(str(exc)) from exc
     else:
-        click.echo("\nYou can get your chat ID later by:")
-        click.echo("  1. Message the bot")
-        click.echo("  2. Run: jarvis telegram setup")
-
-    # Step 3: Done
-    click.echo()
-    click.echo("=" * 50)
-    click.echo("✅ Setup Complete!")
-    click.echo("=" * 50)
-    click.echo()
-    click.echo("To start the bot:")
-    click.echo("  jarvis telegram run")
-    click.echo()
-    click.echo("To check status:")
-    click.echo("  jarvis telegram status")
-
-
-@telegram.command("set-chat")
-@click.argument("chat_id")
-def telegram_set_chat(chat_id):
-    """Set the default chat ID for sending messages.
-
-    \b
-    Example:
-        jarvis telegram set-chat 123456789
-    """
-    from .auth.credentials import set_credential
-    set_credential("telegram", "chat_id", chat_id)
-    click.echo(f"✅ Default chat ID set to: {chat_id}")
-
-
-@telegram.command("webhook")
-@click.argument("url", required=False)
-@click.option("--remove", is_flag=True, help="Remove webhook (use polling instead)")
-def telegram_webhook(url, remove):
-    """Set up webhook for seamless Telegram integration.
-
-    When webhook is active, messages are received automatically
-    through your web server - no separate bot process needed!
-
-    \b
-    Examples:
-        jarvis telegram webhook https://your-domain.com
-        jarvis telegram webhook --remove
-    """
-    import httpx
-    from .auth.credentials import get_credential, set_credential, delete_credential
-
-    token = get_credential("telegram", "bot_token")
-    if not token:
-        click.echo("❌ Bot token not configured. Run: jarvis telegram setup")
-        return
-
-    if remove:
-        click.echo("Removing webhook...", nl=False)
-        try:
-            resp = httpx.post(
-                f"https://api.telegram.org/bot{token}/deleteWebhook",
-                timeout=10
-            )
-            if resp.json().get("ok"):
-                delete_credential("telegram", "webhook_url")
-                click.echo(" ✅ Removed")
-                click.echo("   Now use: jarvis telegram run (polling mode)")
-            else:
-                click.echo(f" ❌ {resp.json().get('description')}")
-        except Exception as e:
-            click.echo(f" ❌ {e}")
-        return
-
-    if not url:
-        # Show current status
-        current = get_credential("telegram", "webhook_url")
-        if current:
-            click.echo(f"✅ Webhook active: {current}")
-        else:
-            click.echo("⚠️  No webhook configured")
-            click.echo("\nSet up with:")
-            click.echo("  jarvis telegram webhook https://your-domain.com")
-            click.echo("\nFor local testing with ngrok:")
-            click.echo("  ngrok http 7777")
-            click.echo("  jarvis telegram webhook https://abc123.ngrok.io")
-        return
-
-    # Set up webhook
-    webhook_url = f"{url.rstrip('/')}/api/telegram/webhook"
-    click.echo(f"Setting webhook to: {webhook_url}...", nl=False)
-
+        click.echo(f"The built-in voice is already installed in {local_voice.root()}.")
+    click.echo("Testing it: Jarvis says a sentence, then transcribes what it said.")
     try:
-        resp = httpx.post(
-            f"https://api.telegram.org/bot{token}/setWebhook",
-            json={"url": webhook_url},
-            timeout=10
-        )
-        result = resp.json()
-
-        if result.get("ok"):
-            set_credential("telegram", "webhook_url", webhook_url)
-            click.echo(" ✅ Success!")
-            click.echo("\n🎉 Telegram is now integrated!")
-            click.echo("   Messages will be handled automatically by your web server.")
-            click.echo("   Just run: jarvis --dev")
-        else:
-            click.echo(f" ❌ {result.get('description')}")
-    except Exception as e:
-        click.echo(f" ❌ {e}")
-
-
-@telegram.command("start")
-def telegram_start_daemon():
-    """Start Telegram bot as a background daemon.
-
-    The bot will run in the background and auto-restart if it crashes.
-    Logs are written to ~/.jarvis/logs/telegram.log
-    """
-    import subprocess
-    import os
-
-    # Create log directory
-    log_dir = Path.home() / ".jarvis" / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / "telegram.log"
-    pid_file = log_dir / "telegram.pid"
-
-    # Check if already running
-    if pid_file.exists():
-        try:
-            pid = int(pid_file.read_text().strip())
-            os.kill(pid, 0)  # Check if process exists
-            click.echo(f"⚠️  Telegram bot already running (PID: {pid})")
-            click.echo(f"   Stop with: jarvis telegram stop")
-            return
-        except (ProcessLookupError, ValueError):
-            pid_file.unlink()  # Clean up stale pid file
-
-    # Start in background
-    jarvis_path = Path(__file__).parent.parent
-    venv_python = sys.executable
-
-    process = subprocess.Popen(
-        [venv_python, "-m", "jarvis.cli", "telegram", "run"],
-        stdout=open(log_file, "a"),
-        stderr=subprocess.STDOUT,
-        cwd=jarvis_path,
-        start_new_session=True,
-    )
-
-    # Save PID
-    pid_file.write_text(str(process.pid))
-
-    click.echo(f"✅ Telegram bot started (PID: {process.pid})")
-    click.echo(f"   Logs: {log_file}")
-    click.echo(f"   Stop: jarvis telegram stop")
-
-
-@telegram.command("stop")
-def telegram_stop_daemon():
-    """Stop the Telegram bot daemon."""
-    import os
-    import signal
-
-    pid_file = Path.home() / ".jarvis" / "logs" / "telegram.pid"
-
-    if not pid_file.exists():
-        click.echo("⚠️  No running Telegram bot found")
-        return
-
-    try:
-        pid = int(pid_file.read_text().strip())
-        os.kill(pid, signal.SIGTERM)
-        pid_file.unlink()
-        click.echo(f"✅ Telegram bot stopped (PID: {pid})")
-    except ProcessLookupError:
-        pid_file.unlink()
-        click.echo("⚠️  Bot was not running (cleaned up stale PID)")
-    except Exception as e:
-        click.echo(f"❌ Error stopping bot: {e}")
-
-
-@telegram.command("logs")
-@click.option("--follow", "-f", is_flag=True, help="Follow log output")
-@click.option("--lines", "-n", default=50, help="Number of lines to show")
-def telegram_logs(follow, lines):
-    """View Telegram bot logs."""
-    import subprocess
-
-    log_file = Path.home() / ".jarvis" / "logs" / "telegram.log"
-
-    if not log_file.exists():
-        click.echo("No logs found. Start the bot first: jarvis telegram start")
-        return
-
-    if follow:
-        subprocess.run(["tail", "-f", str(log_file)])
+        result = local_voice.selftest()
+    except local_voice.VoiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f'  Jarvis said:  "{result["said"]}"')
+    click.echo(f'  Jarvis heard: "{result["heard"]}"')
+    click.echo(f"  The models loaded in {result['load_seconds']} s. The first sound was ready after "
+               f"{result['first_audio_seconds']} s, {result['audio_seconds']} s of speech took {result['speak_seconds']} s "
+               f"to make, and transcribing it took {result['transcribe_seconds']} s.")
+    if result["match"]:
+        click.secho("The built-in voice works.", fg="green")
     else:
-        subprocess.run(["tail", "-n", str(lines), str(log_file)])
+        click.secho("Jarvis heard other words than it said. Try dictation yourself to judge it.", fg="yellow")
+    section = _services().settings.section("voice")
+    routes = [f"voice.{key} is {section[key]}" for key in ("stt", "tts") if section.get(key) not in (None, "", "local")]
+    if routes:
+        click.echo(f"Your settings still send speech to a server ({', '.join(routes)}). "
+                   "Set them to local, or remove them, to use the built-in voice.")
+    else:
+        click.echo('The web app, the desktop app and the terminal now use it. Hear it with: jarvis voice say "Hello"')
 
 
-@telegram.command("send")
-@click.argument("message")
-@click.option("--chat", "-c", help="Chat ID (uses default if not specified)")
-def telegram_send(message, chat):
-    """Send a message via Telegram.
+@voice.command("status")
+def voice_status():
+    """Show what is installed and what Jarvis uses for speech."""
+    from .runtime import local_voice, media
 
-    \b
-    Examples:
-        jarvis telegram send "Hello from Jarvis!"
-        jarvis telegram send "Alert!" --chat 123456789
-    """
-    import httpx
-    from .auth.credentials import get_credential
+    services = _services()
+    if local_voice.missing():
+        click.echo("The built-in voice is not installed. Run: jarvis voice setup")
+    else:
+        click.echo(f"The built-in voice is installed in {local_voice.root()} "
+                   f"({_megabytes(local_voice.disk_size())}).")
+    if not local_voice.engine_installed():
+        click.echo("The voice extra is not installed. Install it with: pip install 'jarvis-ai-assistant[voice]'")
+    caps = media.capabilities(services.registry)
+    section = services.settings.section("voice")
+    names = {"stt": ("Speech-to-text", "Moonshine base"), "tts": ("Text-to-speech", "Pocket TTS")}
+    for what, (job, model) in names.items():
+        engine = caps[f"{what}_engine"]
+        if engine == "local":
+            where = f"the built-in voice ({model})" if caps[what] else \
+                f"the built-in voice, but it is not ready. {local_voice.not_ready_message(what)}"
+        elif engine == "server":
+            where = f"{section.get(what)}" + ("" if caps[what] else ", which Jarvis does not know as a provider")
+        else:
+            where = "nothing yet. Run: jarvis voice setup"
+        click.echo(f"{job} uses {where}.")
+    if caps["tts_engine"] == "local" and caps["voices"]:
+        click.echo(f"Jarvis speaks as {caps['voice']}. The other voices are {', '.join(v for v in caps['voices'] if v != caps['voice'])}.")
 
-    token = get_credential("telegram", "bot_token")
-    if not token:
-        click.echo("❌ Bot token not configured. Run: jarvis telegram setup")
-        return
 
-    chat_id = chat or get_credential("telegram", "chat_id")
-    if not chat_id:
-        click.echo("❌ No chat ID specified and no default set.")
-        click.echo("   Use --chat or run: jarvis telegram set-chat YOUR_CHAT_ID")
-        return
+@voice.command("say")
+@click.argument("text", nargs=-1, required=True)
+@click.option("--voice", "voice_name", help="A built-in voice, such as alba or george")
+@click.option("-o", "--out", type=click.Path(dir_okay=False), help="Save the audio to this file instead of playing it")
+def voice_say(text, voice_name, out):
+    """Say a sentence with the voice Jarvis uses, or save it to a file."""
+    from .runtime import local_voice, media
+
+    services = _services()
+
+    async def collect() -> bytes:
+        return b"".join([chunk async for chunk in media.speak(services.registry, " ".join(text), voice_name)])
 
     try:
-        resp = httpx.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": chat_id, "text": message},
-            timeout=10
-        )
-        if resp.status_code == 200 and resp.json().get("ok"):
-            click.echo(f"✅ Message sent to chat {chat_id}")
-        else:
-            error = resp.json().get("description", "Unknown error")
-            click.echo(f"❌ Failed: {error}")
-    except Exception as e:
-        click.echo(f"❌ Error: {e}")
+        audio = _run(_closing(services, collect()))
+    except media.MediaError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if out:
+        Path(out).write_bytes(local_voice.finish_wav(audio))
+        click.echo(f"Saved to {out}.")
+        return
+    player = local_voice.Player()
+    try:
+        player.play(local_voice.to_pcm(audio))
+        player.wait()
+    except local_voice.VoiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        player.close()
 
 
 if __name__ == "__main__":

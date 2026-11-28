@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- The mark: a harness. An open frame holds a core; the frame's stem and hook read as a J. -->
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="#131313"/>
+  <path d="M352 312 H672 V600 a160 160 0 0 1 -320 0 V560" fill="none" stroke="#e0a458" stroke-width="76" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="452" y="452" width="120" height="120" rx="30" fill="#f4f1ea"/>
+</svg>

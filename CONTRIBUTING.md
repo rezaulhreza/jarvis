@@ -1,26 +1,27 @@
-# Contributing Guidelines
+# Contributing
 
-## Commit Messages
+## Before you open a pull request
 
-### Do NOT include AI co-author attribution
+Run the tests and the linter. Neither needs a network or a real model.
 
-Commits should **never** include `Co-Authored-By: Claude` or similar AI attribution lines.
+```bash
+pip install -e ".[all,dev]"
+pytest
+ruff check jarvis tests
+```
 
-**Wrong:**
+If you change the web UI, also run `npm run build` and `npm run lint` in the `web` folder.
+
+## Commit messages
+
+Write the subject line in the imperative mood ("Add feature", not "Added feature"), in 72 characters or fewer. Leave a blank line after the subject. Use the body to say what changed and why.
+
+Do not add AI attribution, such as a `Co-Authored-By: Claude` line.
+
 ```
 Fix authentication bug
-
-Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
 ```
 
-**Correct:**
-```
-Fix authentication bug
-```
+## Keep personal details out
 
-### Commit message format
-
-- Use imperative mood in the subject line ("Add feature" not "Added feature")
-- Keep the subject line under 72 characters
-- Separate subject from body with a blank line
-- Use the body to explain *what* and *why*, not *how*
+This repository is public. Do not put personal details, account ids, tokens or paths from your own machine in code, tests, docs or fixtures.

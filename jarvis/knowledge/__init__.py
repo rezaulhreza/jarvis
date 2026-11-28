@@ -1,5 +1,38 @@
-"""Knowledge management for Jarvis - RAG and document storage."""
+"""Knowledge base: local documents, searchable by keyword and by meaning."""
 
-from .rag import RAGEngine, get_rag_engine, Document
+from .chunk import Chunk, chunk_document
+from .extract import (
+    DEFAULT_MAX_BYTES,
+    ExtractedDoc,
+    KnowledgeError,
+    UnsupportedDocument,
+    detect_kind,
+    extract_bytes,
+    extract_text,
+)
+from .store import (
+    AddResult,
+    Embedder,
+    Hit,
+    KnowledgeBase,
+    OpenAICompatEmbedder,
+    SourceInfo,
+)
 
-__all__ = ["RAGEngine", "get_rag_engine", "Document"]
+__all__ = [
+    "DEFAULT_MAX_BYTES",
+    "AddResult",
+    "Chunk",
+    "Embedder",
+    "ExtractedDoc",
+    "Hit",
+    "KnowledgeBase",
+    "KnowledgeError",
+    "OpenAICompatEmbedder",
+    "SourceInfo",
+    "UnsupportedDocument",
+    "chunk_document",
+    "detect_kind",
+    "extract_bytes",
+    "extract_text",
+]

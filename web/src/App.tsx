@@ -1,759 +1,167 @@
-import { useState, useEffect, useCallback } from 'react'
-import { BrowserRouter, Routes, Route, useNavigate, useParams } from 'react-router-dom'
-import { useWebSocket } from './hooks/useWebSocket'
-import { useVoice } from './hooks/useVoice'
-import { useCamera } from './hooks/useCamera'
-import { useFileUpload } from './hooks/useFileUpload'
-import { useWakeWord } from './hooks/useWakeWord'
-import { useTheme } from './hooks/useTheme'
-import { cn, apiFetch } from './lib/utils'
+import { useEffect } from 'react'
+import { PanelLeft, PanelRight, SquarePen, Target, WifiOff, X } from 'lucide-react'
+import clsx from 'clsx'
+import { Composer } from './components/Composer'
+import { EmptyState } from './components/EmptyState'
+import { ModelPicker } from './components/ModelPicker'
+import { SettingsDialog } from './components/Settings'
+import { Sidebar } from './components/Sidebar'
+import { FolderPicker } from './components/Projects'
+import { Toast } from './components/Toast'
+import { CameraPreview } from './components/Camera'
+import { PictureViewer } from './components/Preview'
+import { VoiceChip, VoiceOutline } from './components/VoiceMode'
+import { WakeChip } from './components/WakeWord'
+import { Transcript } from './components/Transcript'
+import { actions, getState, PaneContext, paneBusy, useStore } from './lib/store'
+import { shortPath } from './lib/format'
+import { turnText } from './lib/turn'
+import { getVoiceState, sentencesOf, startDemo, stopVoice } from './lib/voice'
+import { setWakeWord, startWake } from './lib/wake'
+import type { PaneId } from './lib/store'
 
-// Auth
-import { AuthProvider } from './contexts/AuthContext'
-import { ProtectedRoute } from './components/auth/ProtectedRoute'
-import { LoginPage } from './components/auth/LoginPage'
-
-// Components
-import { MessageList } from './components/chat'
-import { UnifiedInput, FileUploadZone } from './components/input'
-import { SettingsPanel } from './components/settings'
-import { VoiceOverlay } from './components/voice/VoiceOverlay'
-import { FloatingOrb } from './components/orb'
-import { getOrbState } from './components/orb/getOrbState'
-import { DraggableCamera } from './components/camera/DraggableCamera'
-import { ChatSidebar } from './components/sidebar/ChatSidebar'
-
-// Icons
-import {
-  Settings,
-  Zap,
-  Scale,
-  Brain,
-  AudioWaveform,
-  Sun,
-  Moon,
-} from 'lucide-react'
-
-// Types
-import type { ReasoningLevel, TTSProvider, STTProvider } from './types'
-
-// Loading text options
-const LOADING_TEXTS = [
-  'Thinking...', 'Processing...', 'Analyzing...', 'Computing...',
-  'On it...', 'One moment...', 'Working on it...', 'Let me check...',
-]
-
-function AppLayout() {
-  const navigate = useNavigate()
-  const { chatId: urlChatId } = useParams<{ chatId?: string }>()
-
-  // Theme
-  const { theme, toggleTheme } = useTheme()
-
-  // Assistant configuration (customizable name, etc.)
-  const [assistantName, setAssistantName] = useState('Jarvis')
-
-  // State
-  const [mode, setMode] = useState<'chat' | 'voice'>('chat')
-  const [reasoningLevel, setReasoningLevel] = useState<ReasoningLevel>(null)
-  const [voiceOutput] = useState(false)
-  const [input, setInput] = useState('')
-  const [lastSpokenIndex, setLastSpokenIndex] = useState(-1)
-  const [loadingText, setLoadingText] = useState('')
-  const [wakeWordEnabled, setWakeWordEnabled] = useState(() => {
-    return localStorage.getItem('jarvis_wake_word_enabled') === 'true'
+/** One chat: its header, its conversation and its message box. */
+function ChatPane({ id }: { id: PaneId }) {
+  const pane = useStore((state) => state[id])
+  const session = useStore((state) => {
+    const activeId = state[id]?.activeId
+    return activeId ? state.known[activeId] ?? state.sessions.find((item) => item.id === activeId) : undefined
   })
-  const [wakeWord, setWakeWord] = useState(() => {
-    return localStorage.getItem('jarvis_wake_word') || 'jarvis'
-  })
-
-  // Sidebar state
-  const [sidebarOpen, setSidebarOpen] = useState(() => {
-    const saved = localStorage.getItem('jarvis_sidebar_open')
-    return saved !== null ? saved === 'true' : window.innerWidth >= 768
-  })
-
-  // Settings state
-  const [showSettings, setShowSettings] = useState(false)
-  const [models, setModels] = useState<string[]>([])
-  const [providers, setProviders] = useState<Record<string, { configured: boolean; model?: string | null }>>({})
-  const [voices, setVoices] = useState<{ id: string; name: string }[]>([])
-  const [elevenVoices, setElevenVoices] = useState<{ id: string; name: string }[]>([])
-  const [kokoroVoices, setKokoroVoices] = useState<{ id: string; name: string }[]>([])
-  const [chutesConfigured, setChutesConfigured] = useState(false)
-  const [ttsProvider, setTtsProvider] = useState<TTSProvider>('edge')
-  const [sttProvider, setSttProvider] = useState<STTProvider>('browser')
-  const [currentVoice, setCurrentVoice] = useState('en-GB-SoniaNeural')
-  const [systemPrompt, setSystemPromptState] = useState('')
-  const [isDefaultPrompt, setIsDefaultPrompt] = useState(true)
-
-  // WebSocket hook
-  const {
-    connected,
-    messages,
-    streaming,
-    streamingThinking,
-    isLoading,
-    project,
-    model,
-    provider,
-    assistantName: wsAssistantName,
-    chatId,
-    contextStats,
-    liveToolStatus,
-    send,
-    sendWithVideo,
-    switchModel,
-    switchProvider,
-    switchChat,
-    createChat,
-    stopGeneration,
-    setOnAuthError,
-  } = useWebSocket()
-
-  // File upload hook
-  const { files, addFiles, removeFile, clearFiles, getAttachmentIds } = useFileUpload()
-
-  // Camera hook for video chat
-  const {
-    videoRef,
-    isActive: isCameraActive,
-    error: cameraError,
-    startCamera,
-    stopCamera,
-    captureFrame,
-  } = useCamera()
-
-  // Voice callbacks
-  const handleVoiceInput = useCallback((transcript: string) => {
-    if (transcript && connected) {
-      if (isCameraActive) {
-        const frame = captureFrame()
-        sendWithVideo(transcript, frame)
-      } else {
-        send(transcript, true)
-      }
-    }
-  }, [connected, send, sendWithVideo, isCameraActive, captureFrame])
-
-  const handleInterrupt = useCallback(() => {
-    console.log('User interrupted')
-  }, [])
-
-  // Voice hook
-  const {
-    isListening,
-    isRecording,
-    isPlaying,
-    volume,
-    playbackVolume,
-    interimTranscript,
-    startListening,
-    stopListening,
-    startRecording,
-    stopRecording,
-    speak,
-    stopSpeaking,
-    getFrequencyData,
-    getPlaybackFrequencyData,
-    interruptAndListen,
-  } = useVoice({
-    onSpeechEnd: handleVoiceInput,
-    onInterrupt: handleInterrupt,
-    sttProvider,
-  })
-
-  // Auth error handler — redirect to login
-  useEffect(() => {
-    setOnAuthError(() => {
-      navigate('/login')
-    })
-  }, [setOnAuthError, navigate])
-
-  // Sync chat ID from URL on initial load
-  useEffect(() => {
-    if (urlChatId && connected && urlChatId !== chatId) {
-      switchChat(urlChatId)
-    }
-  }, [urlChatId, connected]) // eslint-disable-line react-hooks/exhaustive-deps -- only on mount/connect
-
-  // Update URL when chatId changes
-  useEffect(() => {
-    if (chatId) {
-      const currentPath = window.location.pathname
-      const expectedPath = `/chat/${chatId}`
-      if (currentPath !== expectedPath) {
-        navigate(expectedPath, { replace: true })
-      }
-    }
-  }, [chatId, navigate])
-
-  // Sync assistant name from WebSocket connection
-  useEffect(() => {
-    if (wsAssistantName) setAssistantName(wsAssistantName) // eslint-disable-line react-hooks/set-state-in-effect -- syncing external WS data
-  }, [wsAssistantName])
-
-  // Voice mode handlers
-  const enterVoiceMode = useCallback(() => {
-    setMode('voice')
-    stopSpeaking()
-    startListening()
-  }, [stopSpeaking, startListening])
-
-  const exitVoiceMode = useCallback(() => {
-    stopListening()
-    stopSpeaking()
-    stopCamera()
-    setMode('chat')
-  }, [stopListening, stopSpeaking, stopCamera])
-
-  // Wake word detection
-  // Stop wake word when voice mode is active (browsers allow only one SpeechRecognition)
-  const wakeWordActive = wakeWordEnabled && mode !== 'voice' && !isListening && !isRecording
-  useWakeWord({
-    keyword: wakeWord,
-    onWakeWord: enterVoiceMode,
-    enabled: wakeWordActive,
-  })
-
-  // Persist wake word settings to both localStorage (fast) and backend (durable)
-  const handleSetWakeWordEnabled = useCallback(async (enabled: boolean) => {
-    setWakeWordEnabled(enabled)
-    localStorage.setItem('jarvis_wake_word_enabled', String(enabled))
-    await apiFetch('/api/settings/voice', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wake_word_enabled: enabled }),
-    }).catch(() => { /* ignore network errors */ })
-  }, [])
-
-  const handleSetWakeWord = useCallback(async (word: string) => {
-    setWakeWord(word)
-    localStorage.setItem('jarvis_wake_word', word)
-    await apiFetch('/api/settings/voice', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wake_word: word }),
-    }).catch(() => { /* ignore network errors */ })
-  }, [])
-
-  // Randomize loading text
-  useEffect(() => {
-    if (isLoading) {
-      setLoadingText(LOADING_TEXTS[Math.floor(Math.random() * LOADING_TEXTS.length)]) // eslint-disable-line react-hooks/set-state-in-effect -- derived state from prop
-    }
-  }, [isLoading])
-
-  // Fetch initial data
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [providersRes, voicesRes, elevenRes, kokoroRes, kokoroStatusRes, voiceSettingsRes, promptRes] = await Promise.all([
-          fetch('/api/providers').catch(() => null),
-          fetch('/api/voices').catch(() => null),
-          fetch('/api/elevenlabs/voices').catch(() => null),
-          fetch('/api/kokoro/voices').catch(() => null),
-          fetch('/api/kokoro/status').catch(() => null),
-          fetch('/api/settings/voice').catch(() => null),
-          fetch('/api/system-instructions').catch(() => null),
-        ])
-
-        if (providersRes?.ok) {
-          const data = await providersRes.json()
-          setProviders(data.providers || {})
-        }
-        if (voicesRes?.ok) {
-          const data = await voicesRes.json()
-          setVoices(data.voices || [])
-        }
-        if (elevenRes?.ok) {
-          const data = await elevenRes.json()
-          if (data.voices?.length > 0) setElevenVoices(data.voices)
-        }
-        if (kokoroRes?.ok) {
-          const data = await kokoroRes.json()
-          if (data.voices?.length > 0) setKokoroVoices(data.voices)
-        }
-        if (kokoroStatusRes?.ok) {
-          const data = await kokoroStatusRes.json()
-          setChutesConfigured(data.configured || false)
-        }
-        if (voiceSettingsRes?.ok) {
-          const data = await voiceSettingsRes.json()
-          if (data.tts_provider) setTtsProvider(data.tts_provider)
-          if (data.tts_voice) setCurrentVoice(data.tts_voice)
-          if (data.stt_provider) setSttProvider(data.stt_provider)
-          if (data.wake_word) {
-            setWakeWord(data.wake_word)
-            localStorage.setItem('jarvis_wake_word', data.wake_word)
-          }
-          if (data.wake_word_enabled !== undefined) {
-            setWakeWordEnabled(data.wake_word_enabled)
-            localStorage.setItem('jarvis_wake_word_enabled', String(data.wake_word_enabled))
-          }
-        }
-        if (promptRes?.ok) {
-          const data = await promptRes.json()
-          setSystemPromptState(data.content || '')
-          setIsDefaultPrompt(data.isEmpty ?? true)
-        }
-      } catch (error) {
-        console.error('Failed to fetch initial data:', error)
-      }
-    }
-    fetchData()
-  }, [])
-
-  // Fetch models when provider changes
-  useEffect(() => {
-    const activeProvider = provider || 'ollama'
-    fetch(`/api/models?provider=${encodeURIComponent(activeProvider)}`)
-      .then(res => res.json())
-      .then(data => setModels(data.models || []))
-      .catch(() => {})
-  }, [provider])
-
-  // Auto-speak assistant responses in voice mode or when voice output is enabled
-  useEffect(() => {
-    if ((mode === 'voice' || voiceOutput) && messages.length > 0) {
-      const lastIndex = messages.length - 1
-      const last = messages[lastIndex]
-      if (last.role === 'assistant' && lastIndex > lastSpokenIndex) {
-        speak(last.content, ttsProvider)
-        setLastSpokenIndex(lastIndex) // eslint-disable-line react-hooks/set-state-in-effect -- tracking spoken index
-      }
-    }
-  }, [messages, mode, voiceOutput, speak, lastSpokenIndex, ttsProvider])
-
-  // Auto-resume listening in voice mode after speaking
-  useEffect(() => {
-    if (mode === 'voice' && !isPlaying && !isLoading && connected && !isListening) {
-      const timer = setTimeout(() => {
-        if (mode === 'voice' && !isPlaying && !isLoading) {
-          startListening()
-        }
-      }, 500)
-      return () => clearTimeout(timer)
-    }
-  }, [mode, isPlaying, isLoading, connected, isListening, startListening])
-
-  // Stop listening when leaving voice mode
-  useEffect(() => {
-    if (mode !== 'voice' && isListening) {
-      stopListening()
-    }
-  }, [mode, isListening, stopListening])
-
-  // Handlers
-  const handleSend = useCallback(() => {
-    const attachments = getAttachmentIds()
-    if ((!input.trim() && attachments.length === 0) || !connected) return
-    send(input.trim(), true, reasoningLevel, attachments)
-    setInput('')
-    clearFiles()
-  }, [input, connected, send, reasoningLevel, clearFiles, getAttachmentIds])
-
-  const handleQuickAction = useCallback((prompt: string) => {
-    setInput(prompt)
-    // If it's a complete prompt (no trailing space), send immediately
-    if (!prompt.endsWith(' ') && connected) {
-      send(prompt, true)
-      setInput('')
-    }
-  }, [connected, send])
-
-  const handleCameraToggle = useCallback(() => {
-    if (isCameraActive) {
-      stopCamera()
-    } else {
-      startCamera()
-    }
-  }, [isCameraActive, startCamera, stopCamera])
-
-  const handleVoiceToggle = useCallback(async () => {
-    if (isRecording) {
-      const transcript = await stopRecording()
-      if (transcript) {
-        send(transcript, true)
-      }
-    } else {
-      stopSpeaking()
-      startRecording()
-    }
-  }, [isRecording, stopRecording, send, stopSpeaking, startRecording])
-
-  const handleVoiceMicToggle = useCallback(() => {
-    if (isListening) {
-      stopListening()
-    } else {
-      startListening()
-    }
-  }, [isListening, stopListening, startListening])
-
-  // Settings handlers
-  const handleSetTTSProvider = useCallback(async (p: TTSProvider) => {
-    setTtsProvider(p)
-    await apiFetch('/api/settings/voice', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tts_provider: p }),
-    })
-  }, [])
-
-  const handleSetSTTProvider = useCallback(async (p: STTProvider) => {
-    setSttProvider(p)
-    await apiFetch('/api/settings/voice', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stt_provider: p }),
-    })
-  }, [])
-
-  const handleSetVoice = useCallback(async (voiceId: string, p: 'edge' | 'elevenlabs' | 'kokoro') => {
-    setCurrentVoice(voiceId)
-    if (p === 'elevenlabs') {
-      await apiFetch('/api/settings/elevenlabs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voice_id: voiceId }),
-      })
-    } else if (p === 'kokoro') {
-      await apiFetch('/api/settings/voice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kokoro_voice: voiceId }),
-      })
-    } else {
-      await apiFetch('/api/settings/voice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voice: voiceId }),
-      })
-    }
-  }, [])
-
-  const handleSetSystemPrompt = useCallback(async (prompt: string) => {
-    setSystemPromptState(prompt)
-    setIsDefaultPrompt(!prompt.trim())
-    await apiFetch('/api/system-instructions', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: prompt }),
-    })
-  }, [])
-
-  const handleResetSystemPrompt = useCallback(async () => {
-    const res = await apiFetch('/api/system-instructions', { method: 'DELETE' })
-    if (res.ok) {
-      setSystemPromptState('')
-      setIsDefaultPrompt(true)
-    }
-  }, [])
-
-  // Smart defaults: Auto-configure TTS when switching to Chutes
-  useEffect(() => {
-    if (provider === 'chutes' && chutesConfigured) {
-      if (ttsProvider !== 'kokoro') {
-        handleSetTTSProvider('kokoro') // eslint-disable-line react-hooks/set-state-in-effect -- auto-config on provider change
-      }
-    }
-  }, [provider, chutesConfigured, ttsProvider, handleSetTTSProvider])
-
-  // New chat handler - also navigates to root
-  const handleNewChat = useCallback(() => {
-    createChat()
-    navigate('/', { replace: true })
-    // Close sidebar on mobile
-    if (window.innerWidth < 768) setSidebarOpen(false)
-  }, [createChat, navigate])
-
-  // Select chat handler - closes sidebar on mobile
-  const handleSelectChat = useCallback((id: string) => {
-    switchChat(id)
-    if (window.innerWidth < 768) setSidebarOpen(false)
-  }, [switchChat])
-
-  // Sidebar toggle with persistence
-  const handleSidebarToggle = useCallback(() => {
-    setSidebarOpen(prev => {
-      const next = !prev
-      localStorage.setItem('jarvis_sidebar_open', String(next))
-      return next
-    })
-  }, [])
-
-  // Get last assistant message for voice overlay
-  const lastAssistantMessage = messages.length > 0 && messages[messages.length - 1].role === 'assistant'
-    ? messages[messages.length - 1].content
-    : undefined
-
+  const appCwd = useStore((state) => state.app?.cwd)
+  const sidebarHidden = useStore((state) => state.sidebarHidden)
+  const hasSide = useStore((state) => state.side !== null)
+  const project = useStore((state) => state.project)
+  if (!pane) return null
+  const main = id === 'main'
+  // The folder of the open chat, or the one a new chat starts in.
+  const folder = session?.cwd ?? (pane?.activeId ? null : project) ?? appCwd ?? null
   return (
-    <FileUploadZone onFilesAdded={addFiles} disabled={isLoading}>
-      <div className="flex h-full overflow-hidden">
-        {/* Chat Sidebar */}
-        <ChatSidebar
-          activeChatId={chatId}
-          onSelectChat={handleSelectChat}
-          onNewChat={handleNewChat}
-          isOpen={sidebarOpen}
-          onToggle={handleSidebarToggle}
-        />
-
-        {/* Main Chat Area */}
-        <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
-          {/* ============================================ */}
-          {/* Compact Header */}
-          {/* ============================================ */}
-          <header className="flex items-center justify-between px-2 sm:px-4 py-2.5 border-b border-border/20 bg-background/80 backdrop-blur-xl">
-            {/* Left: Avatar + name + model + wake word indicator */}
-            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-              {!sidebarOpen && <div className="w-8" />} {/* Spacer for sidebar toggle button */}
-              <div className="relative">
-                <img src="/jarvis.jpeg" alt={assistantName} className="w-7 h-7 rounded-lg" />
-                <div className={cn(
-                  'absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border-[1.5px] border-background',
-                  connected ? 'bg-success' : 'bg-error'
-                )} />
-              </div>
-              <div className="flex flex-col">
-                <div className="flex items-center gap-2">
-                  <h1 className="text-sm font-semibold leading-none">{assistantName}</h1>
-                  {wakeWordEnabled && (
-                    <div className="flex items-center gap-1" title="Wake word active">
-                      <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
-                    </div>
-                  )}
-                </div>
-                <span className="text-[11px] text-text-muted leading-tight mt-0.5">
-                  {model?.split('/').pop() || project || 'AI'}
-                </span>
-              </div>
-            </div>
-
-            {/* Right: Reasoning + Voice mode + Settings */}
-            <div className="flex items-center gap-0.5 sm:gap-1 flex-shrink-0">
-              {/* Reasoning Level */}
-              <div className="hidden sm:flex items-center bg-surface/40 rounded-lg p-0.5 border border-border/10">
-                {[
-                  { level: 'fast' as const, icon: Zap, color: 'warning', title: 'Fast' },
-                  { level: null, icon: Scale, color: 'primary', title: 'Auto' },
-                  { level: 'deep' as const, icon: Brain, color: 'listening', title: 'Deep' },
-                ].map(({ level, icon: Icon, color, title }) => (
-                  <button
-                    key={title}
-                    onClick={() => setReasoningLevel(level === reasoningLevel ? null : level)}
-                    className={cn(
-                      'p-1.5 rounded-md transition-all',
-                      reasoningLevel === level
-                        ? `bg-${color}/20 text-${color}`
-                        : 'text-text-muted/60 hover:text-text-muted'
-                    )}
-                    title={title}
-                  >
-                    <Icon size={14} />
-                  </button>
-                ))}
-              </div>
-
-              {/* Voice Mode Button */}
-              <button
-                onClick={enterVoiceMode}
-                className="p-2 rounded-lg bg-surface/40 border border-border/10 text-text-muted hover:text-purple-400 hover:border-purple-400/30 transition-all"
-                title="Voice mode"
-              >
-                <AudioWaveform size={16} />
-              </button>
-
-              {/* Theme Toggle */}
-              <button
-                onClick={toggleTheme}
-                className="p-2 rounded-lg bg-surface/40 text-text-muted hover:text-text border border-border/10 transition-colors"
-                title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              >
-                {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-              </button>
-
-              {/* Settings */}
-              <button
-                onClick={() => setShowSettings(true)}
-                className="p-2 rounded-lg bg-surface/40 text-text-muted hover:text-text border border-border/10 transition-colors"
-                title="Settings"
-              >
-                <Settings size={16} />
-              </button>
-            </div>
-          </header>
-
-          {/* Context Bar - Only when significant */}
-          {contextStats && contextStats.percentage > 30 && (
-            <div className="px-4 py-1.5 border-b border-border/10 bg-surface/20">
-              <div className="flex items-center gap-2 max-w-3xl mx-auto">
-                <div className="flex-1 h-1 bg-surface-2 rounded-full overflow-hidden">
-                  <div
-                    className={cn(
-                      'h-full rounded-full transition-all duration-500',
-                      contextStats.percentage > 80 ? 'bg-error' :
-                      contextStats.percentage > 60 ? 'bg-warning' : 'bg-primary/60'
-                    )}
-                    style={{ width: `${Math.min(contextStats.percentage, 100)}%` }}
-                  />
-                </div>
-                <span className={cn(
-                  'text-[10px] tabular-nums',
-                  contextStats.percentage > 80 ? 'text-error' :
-                  contextStats.percentage > 60 ? 'text-warning' : 'text-text-muted/60'
-                )}>
-                  {contextStats.percentage.toFixed(0)}%
-                </span>
-              </div>
-            </div>
+    <PaneContext.Provider value={id}>
+      <section data-pane={id} aria-label={main ? 'Chat' : 'Side chat'}
+        className={clsx('flex min-w-0 flex-col bg-bg', main ? 'flex-1' : 'border-line max-lg:fixed max-lg:inset-0 max-lg:z-30 lg:w-[min(44%,38rem)] lg:shrink-0 lg:border-l')}>
+        <header className="chrome flex h-11 shrink-0 items-center gap-1 border-b border-line px-2">
+          {main && (
+            <button type="button" className={clsx('icon-btn', !sidebarHidden && 'md:hidden')} aria-label="Show the chat list" title="Show the chat list (Ctrl+B)"
+              onClick={() => actions.toggleChatList()}><PanelLeft size={17} /></button>
           )}
-
-          {/* Messages */}
-          <MessageList
-            messages={messages}
-            streaming={streaming}
-            streamingThinking={streamingThinking}
-            isLoading={isLoading}
-            loadingText={loadingText}
-            liveToolStatus={liveToolStatus}
-            assistantName={assistantName}
-            onQuickAction={handleQuickAction}
-          />
-
-          {/* Recording indicator */}
-          {isRecording && mode === 'chat' && (
-            <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-10">
-              <div className="flex items-center gap-2 px-4 py-2 bg-error/20 backdrop-blur-sm rounded-full border border-error/30 text-error">
-                <span className="w-2 h-2 rounded-full bg-error animate-pulse" />
-                <span className="text-sm font-medium">Listening...</span>
-              </div>
-            </div>
+          <span className="min-w-0 flex-1 truncate px-1.5 text-[14px] font-medium">
+            {!main && <span className="mr-2 rounded border border-line px-1.5 py-px text-[11.5px] font-normal text-muted">Side chat</span>}
+            {session?.title ?? 'New chat'}
+          </span>
+          {main && <VoiceChip />}
+          {main && <WakeChip />}
+          {session?.goal && (
+            <span className="flex min-w-0 max-w-[45%] items-center gap-1 rounded-md border border-line py-0.5 pl-1.5 pr-0.5 text-[12px] text-ink-2"
+              title={`Jarvis keeps going until this is true: ${session.goal}`}>
+              <Target size={13} className="shrink-0 text-accent" aria-hidden />
+              <span className="truncate">{session.goal}</span>
+              <button type="button" className="icon-btn !h-5 !w-5 shrink-0" aria-label="Clear the goal" onClick={() => void actions.setGoal(null, id)}><X size={12} /></button>
+            </span>
           )}
-
-          {/* Input */}
-          <UnifiedInput
-            value={input}
-            onChange={setInput}
-            onSend={handleSend}
-            onStop={stopGeneration}
-            onVoiceToggle={handleVoiceToggle}
-            onFilesAdded={addFiles}
-            files={files}
-            onRemoveFile={removeFile}
-            isRecording={isRecording}
-            isLoading={isLoading}
-            isStreaming={!!streaming}
-            disabled={!connected}
-          />
-
-          {/* ============================================ */}
-          {/* Floating Orb - mobile FAB for voice mode */}
-          {/* ============================================ */}
-          {mode === 'chat' && (
-            <FloatingOrb
-              state={getOrbState({ isPlaying, isLoading, isListening, isRecording })}
-              volume={volume}
-              isStreaming={!!streaming}
-              onClick={enterVoiceMode}
-            />
+          {main && !session?.goal && folder && (
+            <span className={clsx('mono min-w-0 max-w-[40%] shrink truncate px-1 text-[12px] text-muted', hasSide && 'max-lg:hidden')} title={folder}>{shortPath(folder)}</span>
           )}
-
-          {/* ============================================ */}
-          {/* Voice Overlay - sits on top of everything */}
-          {/* ============================================ */}
-          <VoiceOverlay
-            isOpen={mode === 'voice'}
-            connected={connected}
-            model={model}
-            isListening={isListening}
-            isRecording={isRecording}
-            isPlaying={isPlaying}
-            isLoading={isLoading}
-            volume={volume}
-            playbackVolume={playbackVolume}
-            interimTranscript={interimTranscript}
-            lastMessage={lastAssistantMessage}
-            streaming={streaming}
-            loadingText={loadingText}
-            isCameraActive={isCameraActive}
-            videoRef={videoRef}
-            cameraError={cameraError}
-            getFrequencyData={getFrequencyData}
-            getPlaybackFrequencyData={getPlaybackFrequencyData}
-            onMicToggle={handleVoiceMicToggle}
-            onStopSpeaking={stopSpeaking}
-            onStopGeneration={stopGeneration}
-            onInterruptAndListen={interruptAndListen}
-            onCameraToggle={handleCameraToggle}
-            onOpenSettings={() => setShowSettings(true)}
-            onClose={exitVoiceMode}
-          />
-
-          {/* ============================================ */}
-          {/* Draggable Camera - floating in chat mode */}
-          {/* ============================================ */}
-          <DraggableCamera
-            isActive={isCameraActive && mode === 'chat'}
-            videoRef={videoRef}
-            onClose={stopCamera}
-          />
-
-          {/* Settings Panel */}
-          <SettingsPanel
-            isOpen={showSettings}
-            onClose={() => setShowSettings(false)}
-            currentModel={model}
-            currentProvider={provider}
-            providers={providers}
-            models={models}
-            onSwitchModel={switchModel}
-            onSwitchProvider={switchProvider}
-            voiceSettings={{
-              tts_provider: ttsProvider,
-              tts_voice: currentVoice,
-              stt_provider: sttProvider,
-            }}
-            onSetTTSProvider={handleSetTTSProvider}
-            onSetSTTProvider={handleSetSTTProvider}
-            onSetVoice={handleSetVoice}
-            edgeVoices={voices}
-            elevenVoices={elevenVoices}
-            kokoroVoices={kokoroVoices}
-            wakeWord={wakeWord}
-            wakeWordEnabled={wakeWordEnabled}
-            onSetWakeWord={handleSetWakeWord}
-            onSetWakeWordEnabled={handleSetWakeWordEnabled}
-            systemPrompt={systemPrompt}
-            isDefaultPrompt={isDefaultPrompt}
-            onSetSystemPrompt={handleSetSystemPrompt}
-            onResetSystemPrompt={handleResetSystemPrompt}
-            chutesConfigured={chutesConfigured}
-          />
-        </div>
-      </div>
-    </FileUploadZone>
+          {main && (
+            <button type="button" className="icon-btn" disabled={!pane.activeId || hasSide} aria-label="Open a side chat"
+              title={session?.side ? 'Open the side chat' : 'Ask a side question in a copy of this chat'} onClick={() => void actions.sideChat()}><PanelRight size={17} /></button>
+          )}
+          {main && (
+            <button type="button" className={clsx('icon-btn', !sidebarHidden && 'md:hidden')} aria-label="New chat" title="New chat (Ctrl+Shift+O)"
+              onClick={() => actions.startChatIn(null)}><SquarePen size={16} /></button>
+          )}
+          {!main && <button type="button" className="icon-btn" aria-label="Close the side chat" title="Close the side chat" onClick={() => actions.closeSide()}><X size={17} /></button>}
+        </header>
+        {pane.loading ? <div className="min-h-0 flex-1" aria-busy="true" />
+          : pane.entries.length ? <Transcript entries={pane.entries} />
+            : <EmptyState />}
+        <Composer />
+      </section>
+    </PaneContext.Provider>
   )
 }
 
 export default function App() {
+  const offline = useStore((state) => state.offline)
+  const app = useStore((state) => state.app)
+  const settings = useStore((state) => state.settings)
+  const modelPicker = useStore((state) => state.modelPicker)
+  const folderPicker = useStore((state) => state.folderPicker)
+  const sidebar = useStore((state) => state.sidebar)
+  const sidebarHidden = useStore((state) => state.sidebarHidden)
+  const title = useStore((state) => state.sessions.find((session) => session.id === state.main.activeId)?.title)
+
+  useEffect(() => {
+    void actions.init()
+    startWake()
+    if (import.meta.env.DEV) {
+      // Development only: ?voicedemo=listening|thinking|speaking shows voice mode with a generated signal.
+      startDemo(new URLSearchParams(location.search).get('voicedemo'), () => {
+        const last = [...getState().main.entries].reverse().find((entry) => entry.role === 'assistant')
+        return last && last.role === 'assistant' ? sentencesOf(turnText(last)) : []
+      })
+    }
+  }, [])
+
+  useEffect(() => {
+    document.title = title ? `${title} | Jarvis` : 'Jarvis'
+  }, [title])
+
+  // The wake word is the user's own word from the voice settings.
+  const wakeWord = useStore((state) => state.app?.sections.voice.wake_word)
+  useEffect(() => { setWakeWord(wakeWord) }, [wakeWord])
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const state = getState()
+      if (event.key === 'Escape' && !event.defaultPrevented && !state.settings && !state.modelPicker && getVoiceState().handsFree) {
+        stopVoice() // Esc leaves voice mode first; the turn goes on in text
+        return
+      }
+      if (event.key === 'Escape' && !event.defaultPrevented && !state.settings && !state.modelPicker) {
+        // Escape stops the turn of the chat the keyboard is in.
+        const focused = (document.activeElement?.closest('[data-pane]') as HTMLElement | null)?.dataset.pane as PaneId | undefined
+        const pane: PaneId = focused === 'side' && state.side ? 'side' : 'main'
+        if (state.sidebar) actions.toggleSidebar(false)
+        else if (paneBusy(state[pane], state)) actions.cancel(pane)
+      }
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (event.shiftKey && key === 'o') { event.preventDefault(); actions.startChatIn(null) }
+      else if (!event.shiftKey && key === 'b') { event.preventDefault(); actions.toggleChatList() }
+      else if (!event.shiftKey && key === ',') { event.preventDefault(); actions.openSettings(state.settings ? null : 'models') }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/chat/:chatId" element={
-            <ProtectedRoute>
-              <AppLayout />
-            </ProtectedRoute>
-          } />
-          <Route path="/*" element={
-            <ProtectedRoute>
-              <AppLayout />
-            </ProtectedRoute>
-          } />
-        </Routes>
-      </AuthProvider>
-    </BrowserRouter>
+    <div className="flex h-full">
+      {/* One chat list: a column on a wide window, a drawer on a narrow one. */}
+      <div className={clsx('z-40 md:static md:flex', sidebar ? 'fixed inset-0 flex' : 'hidden', sidebarHidden && 'md:!hidden')}>
+        <div className={clsx('h-full', sidebar && 'max-md:shadow-pop')}><Sidebar /></div>
+        <button type="button" aria-label="Close the chat list" className="flex-1 bg-black/40 md:hidden" onClick={() => actions.toggleSidebar(false)} />
+      </div>
+
+      <main className="flex min-w-0 flex-1 flex-col">
+        {offline && app && (
+          <div role="status" className="flex shrink-0 items-center justify-center gap-2 border-b border-line bg-warn-soft px-3 py-1.5 text-[13.5px]">
+            <WifiOff size={14} aria-hidden /> Jarvis is offline. Reconnecting.
+          </div>
+        )}
+        <div className="flex min-h-0 flex-1">
+          <ChatPane id="main" />
+          <ChatPane id="side" />
+        </div>
+      </main>
+
+      {modelPicker && <ModelPicker />}
+      {settings && <SettingsDialog />}
+
+      {folderPicker && <FolderPicker />}
+      {!settings && !modelPicker && !folderPicker && <Toast />}
+      <VoiceOutline />
+      <CameraPreview />
+      <PictureViewer />
+    </div>
   )
 }

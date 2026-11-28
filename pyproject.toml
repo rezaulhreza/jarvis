@@ -4,90 +4,56 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jarvis-ai-assistant"
-version = "0.1.0"
-description = "Local-first personal AI assistant powered by Ollama"
+version = "1.0.0"
+description = "One AI agent on your own computer, for whatever you want done, with the model you choose"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
-authors = [
-    {name = "Boss"}
-]
-keywords = ["ai", "assistant", "ollama", "llm", "local"]
+keywords = ["ai", "assistant", "agent", "local", "llm", "ollama", "lm-studio", "mcp", "tui"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+# The core runs local AI and every OpenAI-compatible provider. Everything else is an extra.
 dependencies = [
-    "ollama>=0.3.0",
-    "rich>=13.0.0",
+    "click>=8.0",
+    "fastapi>=0.110",
+    "httpx>=0.27",
+    "python-multipart>=0.0.9",
     "pyyaml>=6.0",
-    "tiktoken>=0.5.0",
-    "ddgs>=7.0.0",
-    "chromadb>=0.4.0",
-    "python-dotenv>=1.0.0",
-    "click>=8.0.0",
-    "requests>=2.28.0",
-    "prompt-toolkit>=3.0.50",
-    "questionary>=2.0.0",
-    "pypdf>=6.6.2",
+    "rich>=13.0",
+    "textual>=8.0",
+    "uvicorn[standard]>=0.29",
 ]
 
 [project.optional-dependencies]
-ui = [
-    "fastapi>=0.100.0",
-    "uvicorn>=0.23.0",
-    "websockets>=11.0",
-    "jinja2>=3.0.0",
-    "httpx>=0.24.0",
-    "psutil>=5.9.0",
-]
-voice = [
-    "openai-whisper>=20231117",
-    "sounddevice>=0.4.6",
-    "numpy>=1.24.0",
-]
-telegram = [
-    "python-telegram-bot>=20.0",
-]
-anthropic = [
-    "anthropic>=0.40.0",
-]
-openai = [
-    "openai>=1.50.0",
-]
-gemini = [
-    "google-generativeai>=0.8.0",
-    "pillow>=10.0.0",
-]
-providers = [
-    "anthropic>=0.40.0",
-    "openai>=1.50.0",
-    "google-generativeai>=0.8.0",
-    "pillow>=10.0.0",
-]
-auth = [
-    "authlib>=1.3.0",
-    "itsdangerous>=2.1.0",
-    "argon2-cffi>=23.1.0",
-    "python-multipart>=0.0.6",
-    "aiosmtplib>=3.0.0",
-    "email-validator>=2.0.0",
-    "slowapi>=0.1.9",
-    "sqlalchemy>=2.0.0",
-]
-all = [
-    "jarvis-ai-assistant[ui,voice,telegram,providers,auth]",
-]
+anthropic = ["anthropic>=1.0"]
+claude = ["claude-agent-sdk>=0.2"]
+# Computer use: see the screen and use the mouse and keyboard. Opt-in, so it is not part of `all`.
+computer = ["pyautogui>=0.9.54", "mss>=9.0", "pillow>=10.0"]
+connectors = ["mcp>=2.0"]
+# pywebview brings a web view on macOS and Windows. On Linux the Qt extra installs one.
+desktop = ["pywebview>=5.0", "pywebview[qt]>=5.0; sys_platform == 'linux'"]
+pdf = ["pypdf>=4.0"]
+search = ["ddgs>=7.0"]
+# The built-in voice: speech-to-text and text-to-speech on the CPU (sherpa-onnx), reading browser and
+# Telegram recordings (PyAV, which ships its own decoders), and the microphone and speakers in the terminal.
+# The models are downloaded by `jarvis voice setup`, not installed by pip.
+voice = ["sherpa-onnx>=2.0.3", "numpy>=1.24", "av>=12.0", "miniaudio>=1.59"]
+all = ["jarvis-ai-assistant[anthropic,claude,connectors,desktop,pdf,search,voice]"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "ruff>=0.6", "pillow>=10.0"]
 
 [project.scripts]
 jarvis = "jarvis.cli:main"
@@ -96,6 +62,36 @@ jarvis = "jarvis.cli:main"
 Homepage = "https://github.com/rezaulhreza/jarvis"
 Repository = "https://github.com/rezaulhreza/jarvis"
 Issues = "https://github.com/rezaulhreza/jarvis/issues"
+Changelog = "https://github.com/rezaulhreza/jarvis/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["jarvis"]
+
+# Ship the default personas and skills inside the wheel.
+[tool.hatch.build.targets.wheel.force-include]
+"config/personas" = "jarvis/personas"
+"config/skills" = "jarvis/skills"
+
+# hatch_build.py adds the built web UI when web/dist exists.
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.hatch.build.targets.sdist]
+include = ["jarvis", "config", "web/dist", "tests", "hatch_build.py", "README.md", "CHANGELOG.md", "LICENSE"]
+# web/dist is ignored by git, so name it here or the sdist leaves it out.
+artifacts = ["web/dist/**"]
+
+[tool.ruff]
+line-length = 128
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP"]
+ignore = ["E501", "B017"]
+
+[tool.ruff.lint.per-file-ignores]
+"jarvis/server/app.py" = ["B008"]  # File(...) defaults are how FastAPI declares uploads
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

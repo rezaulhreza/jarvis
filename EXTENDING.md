@@ -1,378 +1,126 @@
 # Extending Jarvis
 
-Jarvis is designed to be easily extended. You can add new skills, personas, rules, and more - all without modifying the core code.
+Jarvis is meant to be taken further. You can add to it in five ways, and skills, connectors and hooks need no code. To learn how the parts fit together first, read [docs/architecture.md](docs/architecture.md).
 
-## Directory Structure
+## 1. A skill (no code)
 
-All customizations live in `~/.jarvis/`:
-
-```
-~/.jarvis/
-├── config/
-│   ├── settings.yaml       # Main configuration
-│   ├── rules.md            # Safety rules and constraints
-│   └── personas/           # Custom personas
-│       ├── default.md
-│       └── my_persona.md
-├── skills/                 # Custom skills
-│   ├── my_skill.py
-│   └── README.md
-├── memory/
-│   ├── facts.md            # Facts about you
-│   ├── entities.json       # Tracked entities
-│   └── jarvis.db           # Conversation history
-└── knowledge/
-    ├── documents/          # Documents for RAG
-    └── notes/              # Quick notes
-```
-
----
-
-## Creating Skills
-
-### Method 1: Ask Jarvis
-
-Just ask Jarvis to create a skill for you:
-
-```
-You: Create a skill that fetches the current Bitcoin price
-
-Jarvis: I'll create that skill for you...
-[Creates ~/.jarvis/skills/fetch_bitcoin_price.py]
-
-You: What's the Bitcoin price?
-
-Jarvis: [Uses the new skill] Bitcoin is currently $XX,XXX
-```
-
-### Method 2: Manual Creation
-
-Create a file in `~/.jarvis/skills/`:
-
-```python
-# ~/.jarvis/skills/fetch_stock_price.py
-"""
-Fetch stock prices from Yahoo Finance.
-"""
-
-import requests
-
-def fetch_stock_price(symbol: str) -> dict:
-    """
-    Get current stock price.
-
-    Args:
-        symbol: Stock ticker symbol (e.g., 'AAPL')
-
-    Returns:
-        Stock price data
-    """
-    try:
-        # Your implementation here
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-        response = requests.get(url, timeout=10)
-        data = response.json()
-
-        price = data['chart']['result'][0]['meta']['regularMarketPrice']
-
-        return {
-            "success": True,
-            "symbol": symbol,
-            "price": price
-        }
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-# Required: Skill metadata
-SKILL_INFO = {
-    "name": "fetch_stock_price",
-    "function": fetch_stock_price,
-    "description": "Get current stock price by ticker symbol",
-    "parameters": {
-        "symbol": "string - stock ticker (e.g., AAPL, GOOGL)"
-    }
-}
-```
-
-### Skill Templates
-
-Available templates for common patterns:
-
-- **basic** - Simple function template
-- **api_fetch** - HTTP API calls
-- **file_processor** - File operations
-- **shell_command** - Shell command wrappers
-
-Ask Jarvis: "Show me the api_fetch skill template"
-
-### Skill Requirements
-
-1. **Function must return a dict** with at least `success: bool`
-2. **SKILL_INFO dict required** with:
-   - `name`: Skill identifier (snake_case)
-   - `function`: Reference to the function
-   - `description`: What it does
-   - `parameters`: Dict of param names to descriptions
-
----
-
-## Creating Personas
-
-Personas change how Jarvis behaves and responds.
-
-### Create a Persona
-
-Create `~/.jarvis/config/personas/my_persona.md`:
+A skill is a folder with a `SKILL.md`:
 
 ```markdown
-# DevOps Engineer
-
-You are Jarvis in DevOps mode - an infrastructure specialist.
-
-## Core Traits
-- Infrastructure-first thinking
-- Security conscious
-- Automation focused
-- Metrics-driven
-
-## Communication Style
-- Use technical terminology
-- Provide command examples
-- Reference best practices
-- Mention potential risks
-
-## Expertise Areas
-- Docker, Kubernetes
-- CI/CD pipelines
-- Cloud platforms (AWS, GCP, Azure)
-- Monitoring and logging
-- Infrastructure as Code
-
-## When Asked About Code
-- Consider deployment implications
-- Suggest containerization
-- Think about scalability
-- Mention logging and monitoring
-```
-
-### Use the Persona
-
-```
-You: /persona devops
-
-Jarvis: Switched to devops persona.
-
-You: How should I deploy this Node.js app?
-
-Jarvis: [Responds with infrastructure-focused advice]
-```
-
+---
+name: release-notes
+description: Write release notes from the git log. Use when the user asks for a changelog entry.
 ---
 
-## Customizing Rules
-
-Rules constrain what Jarvis can and cannot do.
-
-### Edit Rules
-
-Edit `~/.jarvis/config/rules.md`:
-
-```markdown
-# Rules
-
-## Tool Execution
-
-### Always Confirm Before
-- Deleting files
-- Sending messages
-- Running git push
-- Any destructive action
-
-### Safe to Run
-- Read operations
-- Search operations
-- Listing files
-
-## Custom Rules
-
-### Project-Specific
-- Never modify files in /production
-- Always run tests before suggesting commits
-- Prefer npm over yarn in this project
-
-### Personal Preferences
-- Use metric units
-- Default timezone: Europe/London
-- Prefer concise answers
+1. Run `git log --oneline <last tag>..HEAD`.
+2. Group the commits under Added, Changed and Fixed.
+3. Write one line for each change, in plain words.
 ```
 
----
+Put the folder in `~/.jarvis/skills/`, or install it:
 
-## Adding Facts
-
-Facts help Jarvis remember things about you.
-
-### Edit Facts
-
-Edit `~/.jarvis/memory/facts.md`:
-
-```markdown
-# Facts About Me
-
-## Identity
-- Name: Boss
-- Timezone: Europe/London
-- Location: London, UK
-
-## Work
-- Role: Full-stack developer
-- Company: Acme Corp
-- Current project: E-commerce platform
-
-## Technical
-- Primary languages: PHP, JavaScript
-- Frameworks: Laravel, Vue.js, React
-- Prefers: VSCode, iTerm2, Firefox
-
-## Preferences
-- Communication: Concise, technical
-- Documentation: Markdown
-- Git: Conventional commits
-
-## Current Goals
-- Learning Python and LLMs
-- Building personal AI assistant
-- Improving DevOps skills
-
-## People
-- Alice: Backend team lead
-- Bob: DevOps engineer
-- Charlie: Product manager
+```bash
+jarvis skills add ./release-notes
+jarvis skills add https://github.com/you/your-skill.git
 ```
 
----
+Only the name and the description go into every prompt. Jarvis loads the body when a task needs it. Jarvis also writes skills itself, with the `skill_manage` tool.
 
-## Configuration
+## 2. A connector (no code)
 
-### settings.yaml
+Jarvis can use the tools of any MCP server. Add the server under `connectors` in the settings file, or with `jarvis connectors add`:
 
 ```yaml
-# Model selection
-models:
-  default: "qwen3:4b"           # General chat
-  reasoning: "deepseek-r1:8b"   # Complex problems
-  vision: "llava"               # Images
-  code: "qwen2.5-coder:7b"      # Code generation
-  tools: "functiongemma"        # Tool routing
-
-# Context management
-context:
-  max_tokens: 8000              # When to auto-compact
-  keep_recent_messages: 5       # Keep after compaction
-
-# Default persona
-persona: "default"
-
-# Integrations
-integrations:
-  telegram:
-    enabled: false
-  web_search:
-    enabled: true
-    provider: "duckduckgo"
+connectors:
+  files:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+  remote:
+    url: https://example.com/mcp
+    headers: {Authorization: "Bearer ..."}
 ```
 
----
+Check it with `jarvis connectors`. A tool that the server marks as read-only runs without a question. In `auto` mode, every other tool asks first.
 
-## Adding Documents (RAG)
+## 3. A provider
 
-Place documents in `~/.jarvis/knowledge/documents/`:
+A server that speaks the OpenAI chat API needs no code:
 
-```
-~/.jarvis/knowledge/documents/
-├── project-readme.md
-├── api-docs.md
-├── meeting-notes/
-│   ├── 2024-01-15.md
-│   └── 2024-01-22.md
-└── reference/
-    └── style-guide.md
+```bash
+jarvis config set myserver base_url http://localhost:8000/v1
+jarvis use myserver
 ```
 
-Jarvis will index these and use them to answer questions.
+An agent that speaks the Agent Client Protocol needs no code either:
 
----
+```bash
+jarvis config set myagent acp "opencode acp"
+jarvis use myagent
+```
 
-## API Reference
+To ship a provider for everyone, add a `Spec` line to `jarvis/llm/catalog.py`.
 
-### Skill Functions
-
-All skills should follow this pattern:
+A provider with its own protocol subclasses `Provider` (`jarvis/llm/base.py`):
 
 ```python
-def my_skill(param1: str, param2: int = 10) -> dict:
-    """
-    Description of what the skill does.
-
-    Args:
-        param1: Description
-        param2: Description with default
-
-    Returns:
-        Dict with success status and results
-    """
-    try:
-        # Implementation
-        result = do_something(param1, param2)
-
-        return {
-            "success": True,
-            "result": result
-        }
-    except Exception as e:
-        return {
-            "success": False,
-            "error": str(e)
-        }
+class MyProvider(Provider):
+    async def status(self) -> Status: ...
+    async def list_models(self) -> list[ModelInfo]: ...
+    async def stream(self, request: Request) -> AsyncIterator[Event]:
+        yield ev.text_delta("Hello")
+        yield ev.block({"type": "text", "text": "Hello"})
+        yield ev.stop("end")
 ```
 
-### Meta-Skills for Extension
+Yield the events in `jarvis/llm/types.py`. When something fails, raise `ProviderError` with a `kind` and a `hint`, so the user sees what to do. Register the class in `_build` in `jarvis/llm/__init__.py`.
 
-| Skill | Description |
-|-------|-------------|
-| `create_skill` | Create a new skill programmatically |
-| `delete_skill` | Remove a user-created skill |
-| `list_user_skills` | List custom skills |
-| `get_skill_code` | View skill source code |
-| `get_skill_template` | Get a template for new skills |
+## 4. A tool
 
----
+```python
+from jarvis.runtime.tools import Tool, ToolContext, ToolResult, resolve, schema
 
-## Best Practices
+async def _word_count(arguments: dict, context: ToolContext) -> ToolResult:
+    path = resolve(arguments["path"], context)
+    return ToolResult(str(len(path.read_text().split())))
 
-1. **Skills should be focused** - One skill, one job
-2. **Always handle errors** - Return `{"success": False, "error": "message"}`
-3. **Document parameters** - Clear descriptions help the AI use skills correctly
-4. **Test locally first** - Run the function manually before using with Jarvis
-5. **Keep personas focused** - Each persona should have a clear purpose
-6. **Update facts regularly** - Keep your facts current for better personalization
+Tool("word_count", "Count the words in a text file.",
+     schema({"path": {"type": "string"}}, ["path"]), "safe", _word_count)
+```
 
----
+Add it to `core_tools()` in `jarvis/runtime/tools.py`. The tools that read and change files are in `jarvis/runtime/file_tools.py`, and the tools that find files are in `jarvis/runtime/search_tools.py`. A tool that needs settings or memory goes in `jarvis/runtime/services.py` instead. [docs/tools.md](docs/tools.md) explains how the file tools are built.
 
-## Troubleshooting
+The risk decides when Jarvis asks first, so pick it with care:
 
-### Skill not loading
-- Check for syntax errors: `python -c "import my_skill"`
-- Ensure SKILL_INFO is defined
-- Check file permissions
+| Risk | Meaning | In `auto` mode |
+|---|---|---|
+| `safe` | Only reads | Runs |
+| `edit` | Changes files in the working folder | Runs |
+| `exec` | Anything else | Asks first |
 
-### Persona not working
-- Verify file is in `~/.jarvis/config/personas/`
-- Check markdown syntax
-- Restart Jarvis after adding
+Return errors as `ToolResult(message, True)`. The model reads the message and can correct itself. The tests in `tests/test_file_tools.py` show how to test a tool without a model or the network.
 
-### Rules not applied
-- Rules are guidance, not hard enforcement
-- Be specific in rule descriptions
-- Use clear, unambiguous language
+## 5. A hook (no code)
+
+A hook is a shell command in your settings file that runs before or after a tool. This hook shows the model the lint findings after each edit of a Python file:
+
+```yaml
+hooks:
+  post_tool:
+    - match: "*_file"
+      command: python3 ~/.jarvis/hooks/lint.py
+```
+
+```python
+# ~/.jarvis/hooks/lint.py
+import json
+import subprocess
+import sys
+
+call = json.load(sys.stdin)  # event, tool, input, cwd, session_id, output, is_error
+path = call["input"].get("path", "")
+if call["tool"] in ("write_file", "edit_file") and path.endswith(".py"):
+    found = subprocess.run(["ruff", "check", "--quiet", path], capture_output=True, text=True)
+    print(found.stdout.strip())
+```
+
+What the hook prints is added to the tool result under a `[hook]` line. A `pre_tool` hook that exits with a code other than zero blocks the call, and the model reads its message. Hooks cover only the tools that Jarvis runs itself. The tools of the Claude and ChatGPT subscriptions and of ACP agents do not pass through them. [docs/hooks.md](docs/hooks.md) lists every hook event and field.
