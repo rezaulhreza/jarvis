@@ -11,7 +11,7 @@ class Spec:
     id: str
     label: str
     kind: str  # local | subscription | api | agent
-    driver: str  # openai | anthropic | claude_code | codex | acp | speech (no chat)
+    driver: str  # openai | anthropic | claude_code | codex | acp | speech (no chat) | elevenlabs
     base_url: str = ""
     key_env: tuple[str, ...] = ()
     needs_key: bool = True
@@ -52,6 +52,9 @@ SPECS: tuple[Spec, ...] = (
     Spec("ollama_cloud", "Ollama Cloud", "api", "openai", "https://ollama.com/v1", ("OLLAMA_API_KEY",)),
     # Speech only: no chat models. Its requests are in runtime/deepgram.py.
     Spec("deepgram", "Deepgram", "api", "speech", "https://api.deepgram.com", ("DEEPGRAM_API_KEY",)),
+    # Speech only.
+    Spec("elevenlabs", "ElevenLabs", "api", "elevenlabs", "https://api.elevenlabs.io/v1", ("ELEVENLABS_API_KEY",),
+         help="Speech only: set voice.tts or voice.stt to elevenlabs/<model id>"),
     # ACP agents: each holds its own sign-in and runs its own tools. Commands are from each agent's own docs.
     Spec("opencode", "OpenCode", "agent", "acp", needs_key=False, command=("opencode", "acp"),
          # --standalone: a private server that ends with the command, not a shared one that stays running.
