@@ -18,7 +18,7 @@ import httpx
 
 from ..llm import ProviderError, Registry
 from ..llm.openai_compat import OpenAICompatProvider, _error_message
-from . import local_voice
+from . import local_voice, transcript
 from .config import data_dir
 
 NO_STT = ("Speech-to-text is not set up. Run `jarvis voice setup` to install the built-in voice, "
@@ -70,6 +70,12 @@ def _fail(what: str, response: httpx.Response) -> MediaError:
 
 
 async def transcribe(registry: Registry, audio: bytes, filename: str, mime: str, language: str | None = None) -> str:
+    """What was said, cleaned up as the user's voice settings ask."""
+    text = await _heard(registry, audio, filename, mime, language)
+    return transcript.clean(text, registry.settings.section("voice"))
+
+
+async def _heard(registry: Registry, audio: bytes, filename: str, mime: str, language: str | None) -> str:
     engine = voice_engine(registry, "stt")
     if engine is None:
         raise MediaError(_nothing_set_up("stt", NO_STT))
@@ -85,6 +91,8 @@ async def transcribe(registry: Registry, audio: bytes, filename: str, mime: str,
     data = {"model": model, "response_format": "json"}
     if language:
         data["language"] = language
+    if words := transcript.vocabulary(registry.settings.section("voice")):
+        data["prompt"] = ", ".join(words)
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             response = await client.post(f"{provider.base_url}/audio/transcriptions", headers=headers, data=data,

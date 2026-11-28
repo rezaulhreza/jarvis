@@ -166,7 +166,10 @@ export interface AppState {
   efforts: string[]
   capabilities: Capabilities
   sections: {
-    voice: { stt?: string | null; tts?: string | null; voice?: string | null; wake_word?: string | null }
+    voice: {
+      stt?: string | null; tts?: string | null; voice?: string | null; wake_word?: string | null
+      replace?: Record<string, string>; vocabulary?: string[]; remove_fillers?: boolean
+    }
     media: { image?: string | null }
     knowledge: { embeddings?: string | null }
     web: { searxng_url?: string | null; firecrawl_url?: string | null; firecrawl_api_key?: boolean }
