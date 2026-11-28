@@ -325,6 +325,25 @@ async def test_images_go_as_image_blocks(fake):
     assert {"type": "image", "mimeType": "image/png", "data": "AAAA"} in prompt
 
 
+async def test_a_leftover_entry_for_a_removed_provider_does_no_harm(tmp_path, monkeypatch):
+    """Chutes left the catalogue. An old entry with a base_url is a custom server; one without is ignored."""
+    monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path))
+    assert "chutes" not in BY_ID
+    settings = Settings(tmp_path / "settings.yaml")
+    settings.set_provider("chutes", api_key="test-key")
+    registry = Registry(settings)
+    assert registry.spec("chutes") is None
+    assert "chutes" not in [row["id"] for row in await registry.overview()]
+    with pytest.raises(ProviderError) as unknown:
+        registry.get("chutes")
+    assert unknown.value.kind == "not_found"
+
+    settings.set_provider("chutes", base_url="http://127.0.0.1:9/v1")
+    registry = Registry(settings)
+    row = next(row for row in await registry.overview() if row["id"] == "chutes")
+    assert row["custom"] and row["kind"] == "api"
+
+
 async def test_settings_entry_with_acp_is_an_agent(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path))
     settings = Settings(tmp_path / "settings.yaml")

@@ -48,7 +48,6 @@ SPECS: tuple[Spec, ...] = (
     Spec("together", "Together AI", "api", "openai", "https://api.together.xyz/v1", ("TOGETHER_API_KEY",)),
     Spec("fireworks", "Fireworks", "api", "openai", "https://api.fireworks.ai/inference/v1", ("FIREWORKS_API_KEY",)),
     Spec("cerebras", "Cerebras", "api", "openai", "https://api.cerebras.ai/v1", ("CEREBRAS_API_KEY",)),
-    Spec("chutes", "Chutes", "api", "openai", "https://llm.chutes.ai/v1", ("CHUTES_API_KEY",)),
     Spec("ollama_cloud", "Ollama Cloud", "api", "openai", "https://ollama.com/v1", ("OLLAMA_API_KEY",)),
     # ACP agents: each holds its own sign-in and runs its own tools. Commands are from each agent's own docs.
     Spec("opencode", "OpenCode", "agent", "acp", needs_key=False, command=("opencode", "acp"),
