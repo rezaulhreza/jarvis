@@ -97,7 +97,8 @@ function ChatPane({ id }: { id: PaneId }) {
         </header>
         {pane.loading ? <div className="min-h-0 flex-1" aria-busy="true" />
           : pane.entries.length ? <Transcript entries={pane.entries} />
-            : <EmptyState />}
+            : main || started ? <EmptyState />
+              : <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-[14px] text-muted">No messages yet</div>}
         <Composer />
       </section>
     </PaneContext.Provider>

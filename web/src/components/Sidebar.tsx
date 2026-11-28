@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Ellipsis, FolderPlus, GitPullRequest, Monitor, Moon, PanelLeft, Plus, Search, Settings, SquarePen, Sun, X } from 'lucide-react'
 import clsx from 'clsx'
-import { relativeTime, runLabel, shortPath } from '../lib/format'
-import { isUnseen, markSeen, useSeen } from '../lib/seen'
-import { actions, useStore } from '../lib/store'
+import { chatDot, relativeTime, shortPath } from '../lib/format'
+import { actions, getState, useStore } from '../lib/store'
 import { useTheme } from '../lib/theme'
 import type { Project, Section, Session } from '../lib/types'
 import { ChatMenu, PullRequestList } from './ChatMenu'
 import type { Point } from './ChatMenu'
-import { StateDot } from './Sessions'
+import { ChatDot } from './Sessions'
 
 // The chat list, grouped like a desktop app: pinned chats, the user's own sections, one group per project,
 // "This computer" for chats started outside a project, and the archive. A chat's side chat and the sessions
@@ -69,15 +68,9 @@ function groupsOf(sessions: Session[], projects: Project[], sections: Section[],
   return [...of('pinned'), ...inOrder, ...of('project').sort((a, b) => b.recent - a.recent), ...of('computer'), ...of('archived')]
 }
 
-/** The dot at the end of a row: quiet while Jarvis works, clear when there is something to read. */
-function Dot({ busy, unseen, unread }: { busy: boolean; unseen: boolean; unread: boolean }) {
-  if (busy) return <span className="pulse h-1.5 w-1.5 shrink-0 rounded-full bg-muted" role="img" aria-label="Working" />
-  if (unread || unseen) return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" role="img" aria-label={unread ? 'Unread' : 'New'} />
-  return null
-}
-
-function Row({ session, active, busy, unseen, side, depth = 0 }: {
-  session: Session; active: boolean; busy: boolean; unseen: boolean; side?: React.ReactNode; depth?: number
+/** `dots`: show the state dot. A side chat (the side question pane) has none; side sessions and chats do. */
+function Row({ session, active, busy, side, depth = 0, dots = true }: {
+  session: Session; active: boolean; busy: boolean; side?: React.ReactNode; depth?: number; dots?: boolean
 }) {
   const [childrenOpen, setChildrenOpen] = useState(true)
   const [mode, setMode] = useState<'view' | 'rename' | 'delete'>('view')
@@ -86,6 +79,7 @@ function Row({ session, active, busy, unseen, side, depth = 0 }: {
   const field = useRef<HTMLInputElement>(null)
   const main = useRef<HTMLButtonElement>(null)
   const unread = Boolean(session.unread)
+  const dot = dots ? chatDot(session, busy) : null
   const pulls = session.pull_requests ?? []
 
   useEffect(() => { if (mode === 'rename') field.current?.select() }, [mode])
@@ -140,7 +134,6 @@ function Row({ session, active, busy, unseen, side, depth = 0 }: {
         <div className={clsx('group flex items-center gap-1 rounded-md pr-1.5',
           active ? 'bg-accent-soft' : popup ? 'bg-sunken' : 'hover:bg-sunken')}>
           <button ref={main} type="button" onClick={() => {
-            if (unread) void actions.mark(session.id, { unread: false })
             void (depth ? actions.openSide(session.id) : actions.open(session.id))
           }} aria-current={active ? 'page' : undefined}
             className={clsx('min-w-0 flex-1 truncate rounded-md py-1.5 pl-2.5 text-left text-[13.5px]',
@@ -155,9 +148,8 @@ function Row({ session, active, busy, unseen, side, depth = 0 }: {
               <GitPullRequest size={12} aria-hidden /> {pulls.length}
             </button>
           )}
-          <span className={clsx('flex shrink-0 items-center pr-0.5', !(session.run || busy || unseen || unread) && 'group-focus-within:hidden group-hover:hidden max-md:hidden', popup && '!hidden')}>
-            {session.run ? <span title={runLabel(session.run)} className="flex items-center"><StateDot run={session.run} /></span>
-              : busy || unseen || unread ? <Dot busy={busy} unseen={unseen} unread={unread} />
+          <span className={clsx('flex shrink-0 items-center pr-0.5', !dot && 'group-focus-within:hidden group-hover:hidden max-md:hidden', popup && '!hidden')}>
+            {dot ? <ChatDot kind={dot} />
               : <span className="text-[11.5px] text-muted">{relativeTime(session.updated_at)}</span>}
           </span>
           <span className={clsx('shrink-0 gap-0.5 group-focus-within:flex group-hover:flex max-md:flex', popup ? 'flex' : 'hidden')}>
@@ -188,8 +180,7 @@ function Row({ session, active, busy, unseen, side, depth = 0 }: {
 function ChildRow({ id, sideActive, busy }: { id: string; sideActive: string | null | undefined; busy: Record<string, boolean> }) {
   const child = useStore((state) => state.known[id])
   if (!child) return null
-  return <Row session={child} depth={1} active={child.id === sideActive} busy={Boolean(busy[child.id])}
-    unseen={child.id !== sideActive && !busy[child.id] && isUnseen(child.id, child.updated_at)} />
+  return <Row session={child} depth={1} active={child.id === sideActive} busy={Boolean(busy[child.id])} />
 }
 
 /** A chat and, under it, its side chat and the sessions it started. */
@@ -201,19 +192,16 @@ function ChatItem({ session }: { session: Session }) {
   const mainId = useStore((state) => state.main.activeId)
   const sideActive = useStore((state) => state.side?.activeId)
   const busy = useStore((state) => state.busy)
-  useSeen()
   useEffect(() => { if (sideId) void actions.loadSide(sideId) }, [sideId])
   useEffect(() => { for (const id of childKey.split(' ').filter(Boolean)) void actions.loadSide(id) }, [childKey])
   const sideRow = side || children.length ? (
     <>
-      {side && <Row key={side.id} session={side} depth={1} active={side.id === sideActive} busy={Boolean(busy[side.id])}
-        unseen={side.id !== sideActive && !busy[side.id] && isUnseen(side.id, side.updated_at)} />}
+      {side && <Row key={side.id} session={side} depth={1} active={side.id === sideActive} busy={Boolean(busy[side.id])} dots={false} />}
       {children.map((id) => <ChildRow key={id} id={id} sideActive={sideActive} busy={busy} />)}
     </>
   ) : undefined
   return (
-    <Row session={session} active={session.id === mainId} busy={Boolean(busy[session.id])} side={sideRow}
-      unseen={session.id !== mainId && !busy[session.id] && isUnseen(session.id, session.updated_at)} />
+    <Row session={session} active={session.id === mainId} busy={Boolean(busy[session.id])} side={sideRow} />
   )
 }
 
@@ -283,14 +271,15 @@ export function Sidebar() {
   const [theme, cycleTheme] = useTheme()
   const timer = useRef(0)
 
-  // What is open now counts as seen.
+  // What is open now counts as seen: a chat when it opens, and a turn that ends while its chat is open.
   // A text key, not a new array: a selector must return the same value while nothing changed.
   const shownKey = useStore((state) => [state.main.activeId, state.side?.activeId]
-    .map((id) => (id && state.known[id] ? `${id}@${state.known[id].updated_at}` : '')).join(' '))
+    .map((id) => (id && state.known[id] ? `${id}@${state.known[id].finished_at ?? 0}` : '')).join(' '))
   useEffect(() => {
     for (const part of shownKey.split(' ')) {
-      const [id, at] = part.split('@')
-      if (id && at) markSeen(id, Number(at))
+      const id = part.split('@')[0]
+      const session = id ? getState().known[id] : undefined
+      if (session && ((session.finished_at ?? 0) > (session.seen_at ?? 0) || session.unread)) void actions.seen(id)
     }
   }, [shownKey])
 

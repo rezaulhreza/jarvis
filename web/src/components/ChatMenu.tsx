@@ -83,7 +83,10 @@ function Item({ icon, onClick, children, danger = false, checked }: {
   )
 }
 
-/** The menu of a chat. A side chat belongs to its chat, so it can only be renamed or deleted. */
+/**
+ * The menu of a chat. A side chat belongs to its chat, so it can only be renamed or deleted. A side session (one
+ * its chat started) can also be marked as unread.
+ */
 export function ChatMenu({ session, side, at, onClose, onRename, onDelete }: {
   session: Session; side: boolean; at: Point; onClose: (returnFocus: boolean) => void; onRename: () => void; onDelete: () => void
 }) {
@@ -100,12 +103,12 @@ export function ChatMenu({ session, side, at, onClose, onRename, onDelete }: {
       {view === 'main' && (
         <>
           {!side && (
-            <>
-              <Item icon={session.pinned ? <PinOff size={14} /> : <Pin size={14} />}
-                onClick={pick(() => void actions.mark(session.id, { pinned: !session.pinned }))}>{session.pinned ? 'Unpin' : 'Pin'}</Item>
-              <Item icon={session.unread ? <MailOpen size={14} /> : <Mail size={14} />}
-                onClick={pick(() => void actions.mark(session.id, { unread: !session.unread }))}>{session.unread ? 'Mark as read' : 'Mark as unread'}</Item>
-            </>
+            <Item icon={session.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+              onClick={pick(() => void actions.mark(session.id, { pinned: !session.pinned }))}>{session.pinned ? 'Unpin' : 'Pin'}</Item>
+          )}
+          {(!side || session.parent) && (
+            <Item icon={session.unread ? <MailOpen size={14} /> : <Mail size={14} />}
+              onClick={pick(() => void actions.mark(session.id, { unread: !session.unread }))}>{session.unread ? 'Mark as read' : 'Mark as unread'}</Item>
           )}
           <Item icon={<Pencil size={14} />} onClick={() => { onClose(false); onRename() }}>Rename</Item>
           {!side && (

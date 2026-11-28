@@ -145,6 +145,7 @@ export const api = {
   readFile: (root: string, path: string) =>
     request<FileText>(`/api/fs/read?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
   fork: (id: string) => request<Session>(`/api/sessions/${id}/fork`, { method: 'POST' }),
+  seen: (id: string) => request<Session>(`/api/sessions/${id}/seen`, { method: 'POST' }),
 
   skills: () => request<{ skills: Skill[] }>('/api/skills'),
   saveSkill: (name: string, fields: { description: string; body: string }) =>

@@ -301,6 +301,12 @@ function handle(event: ServerEvent): void {
       // A session finished while neither it nor its chat is open: its report waits in the chat.
       toast(`The session "${session.title}" ${session.run === 'done' ? 'finished' : session.run === 'stopped' ? 'was stopped' : 'failed'}. Its report is in its chat.`)
     }
+    if (!session.busy && wasBusy && !paneIds().some((id) => state[id]?.activeId === session.id)) {
+      // A turn ended in a chat that no pane follows: its row stops showing "running".
+      const busy = { ...state.busy }
+      delete busy[session.id]
+      set({ busy })
+    }
     if (session.busy && !wasBusy) {
       // Jarvis started a turn in this chat itself (a session's report came back): follow it where it is shown.
       set({ busy: { ...state.busy, [session.id]: true } })
@@ -535,9 +541,9 @@ export const actions = {
     if (!source) return toast('Send a message first. A side chat starts as a copy of this chat.')
     const parent = state.sessions.find((item) => item.id === source) ?? state.known[source]
     if (!parent?.side) {
-      // Show the chat so far, and make the copy only when the first side message is sent. Opening and
-      // closing the pane without a question then leaves no empty side chat behind.
-      set({ side: { ...emptyPane(), forkOf: source, entries: state.main.entries, route: state.main.route } })
+      // An empty pane: the side chat knows the main chat, but shows only its own messages. The copy is made
+      // when the first side message is sent, so opening and closing the pane leaves no empty side chat behind.
+      set({ side: { ...emptyPane(), forkOf: source, route: state.main.route } })
       return
     }
     try {
@@ -758,6 +764,15 @@ export const actions = {
     try {
       upsertSession(await api.renameSession(id, title))
     } catch (error) { fail(error) }
+  },
+
+  /** The user looked at a chat: its news is read and its unread mark goes, in every UI. */
+  async seen(id: string): Promise<void> {
+    const known = state.known[id]
+    if (known) patchSession(id, { seen_at: Math.max(known.finished_at ?? 0, known.seen_at ?? 0), unread: false })
+    try {
+      upsertSession(await api.seen(id))
+    } catch { /* it was deleted, or Jarvis is offline; the dot stays until the next look */ }
   },
 
   /** Pin, mark as unread, archive or move a chat. An archived chat leaves the main pane. */
