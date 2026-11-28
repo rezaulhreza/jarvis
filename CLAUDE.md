@@ -4,134 +4,116 @@ This file provides guidance for Claude Code when working with this repository.
 
 ## Project Overview
 
-Jarvis is a local-first personal AI assistant powered by Ollama. It provides a privacy-respecting, self-hosted alternative to cloud-based AI assistants with support for multiple models, tool execution, persistent memory, switchable personas, a web UI, and voice input.
+Jarvis is a local AI harness: one agent core behind a terminal UI, a web UI and a desktop window. Local AI comes first (Ollama, LM Studio, llama.cpp, any OpenAI-compatible server). Subscriptions (Claude, ChatGPT / Codex) and API providers use the same core.
 
-It can also support Ollama cloud models, OpenAI, Anthropic and so on. Subject to implementation.
+The project is meant to stay small and need little upkeep. Prefer standard protocols over provider-specific code, and do not add a dependency to the core without a strong reason.
 
 ## Tech Stack
 
-- **Backend**: Python 3.10-3.12, FastAPI, Click CLI
+- **Backend**: Python 3.10+, FastAPI, Click, httpx
+- **Terminal UI**: Textual
 - **Frontend**: React 19, TypeScript, Tailwind CSS v4, Vite
-- **LLM Runtime**: Ollama (primary), with optional support for Claude, OpenAI, Gemini
-- **Vector Database**: ChromaDB (local), Qdrant (optional cloud)
-- **Storage**: SQLite (conversations), ChromaDB (embeddings)
-- **Voice**: Whisper (STT), Edge TTS/ElevenLabs (TTS)
+- **Storage**: SQLite (sessions, full-text search, knowledge base)
+- **Desktop**: pywebview (the web UI in a native window)
 
 ## Directory Structure
 
 ```
-jarvis/                  # Python backend package
-├── core/               # Agent loop, context, tools, router
-├── providers/          # LLM provider abstractions (ollama, anthropic, openai, gemini)
-├── skills/             # Built-in tools (web_search, file_ops, shell, etc.)
-├── knowledge/          # RAG engine with ChromaDB/Qdrant
-├── auth/               # Authentication (SQLAlchemy models, email/OAuth, middleware)
-├── ui/                 # Terminal and FastAPI web server
-├── voice/              # Voice I/O system
-├── assistant.py        # Main Jarvis class
-└── cli.py             # CLI entry point
+jarvis/
+├── llm/              # Providers behind one streaming interface
+│   ├── types.py          # Blocks, events, Request, ProviderError
+│   ├── base.py           # The Provider interface
+│   ├── catalog.py        # The known providers
+│   ├── pricing.py        # Cost and billing from what a provider reports
+│   ├── convert.py        # Shared wire-format helpers, images in tool results
+│   ├── openai_compat.py  # Every OpenAI-compatible server, local or cloud
+│   ├── anthropic_api.py  # Anthropic API (official SDK)
+│   ├── claude_code.py    # Claude subscription (Claude Agent SDK)
+│   ├── codex.py          # ChatGPT subscription (codex app-server)
+│   └── acp.py            # Any Agent Client Protocol agent, over stdio
+├── runtime/          # The agent
+│   ├── agent.py          # Turn loop, approvals (decide), retries, compaction, goals
+│   ├── tools.py          # Tool, core_tools(), shell, background jobs, web tools
+│   ├── file_tools.py     # read_file, write_file, edit_file, list_dir
+│   ├── search_tools.py   # glob, grep
+│   ├── code_tool.py      # Code as a tool
+│   ├── computer.py       # Computer use (screen, mouse, keyboard)
+│   ├── connectors.py     # MCP servers, Browser Pilot
+│   ├── hooks.py          # pre_tool, post_tool and on_stop hooks
+│   ├── checkpoints.py    # Undo for file changes
+│   ├── memory.py         # Memory files, skills, workflows
+│   ├── media.py          # Speech and image generation
+│   ├── local_voice.py    # Built-in speech to text and text to speech
+│   ├── projects.py       # Projects (folders the user opened)
+│   ├── prompts.py        # System prompt
+│   ├── store.py          # Sessions and messages
+│   ├── services.py       # Wires everything together
+│   └── config.py         # Settings file
+├── knowledge/        # Document extraction, chunking, search
+├── integrations/     # Other interfaces on the same agent
+│   └── telegram.py       # Telegram bot (Bot API over httpx, long polling)
+├── server/app.py     # REST API and WebSocket
+├── tui/app.py        # Terminal UI
+├── desktop.py        # Desktop window
+└── cli.py            # The `jarvis` command
 
-web/                    # React frontend
-├── src/
-│   ├── components/    # React components
-│   ├── hooks/         # Custom hooks (useVoice, etc.)
-│   └── lib/           # Utilities
-├── package.json
-└── vite.config.ts
-
-config/                 # Configuration templates
-├── settings.yaml      # Default settings (copied to ~/.jarvis/config/)
-├── rules.md           # Safety rules
-└── personas/          # Pre-defined personas
-
-docs/                   # Technical documentation
+web/                  # React frontend, built to web/dist
+config/               # Settings template, personas and bundled skills (config/skills/)
+scripts/screenshots/  # Scripts that make the README pictures
+docs/                 # User and developer docs
+packaging/            # PyInstaller spec for the desktop app
+tests/                # pytest
 ```
 
 ## Common Commands
 
-### Python Backend
-
 ```bash
-# Run CLI
-jarvis                      # Interactive mode
-jarvis --dev                # Web UI with hot reload
-jarvis --voice              # Voice input mode
-jarvis chat "message"       # Single query
+pip install -e ".[all,dev]"
+.venv/bin/python -m pytest -q      # all tests, no network needed
+.venv/bin/ruff check jarvis tests
 
-# Setup and configuration
-jarvis setup                # Interactive setup wizard
-jarvis models               # List Ollama models
-jarvis personas             # List personas
+jarvis                          # terminal UI
+jarvis web                      # web UI on port 7777
+jarvis app                      # desktop window
+jarvis -C <path>                # work in another folder
+jarvis providers                # which providers are ready
+jarvis projects                 # the folders you opened
+jarvis connectors               # MCP servers and their tools
+jarvis browser-use              # connect Browser Pilot
+jarvis computer enable          # turn computer use on (check, disable)
+jarvis telegram setup           # Telegram bot (run, status, allow)
+jarvis calendar setup           # Google Calendar through gwscli (status)
+jarvis voice setup              # built-in local voice (status, say)
 
-# Knowledge base (RAG)
-jarvis knowledge add <file>     # Add document
-jarvis knowledge add <dir> -r   # Recursive add
-jarvis knowledge sync           # Sync documents
-jarvis knowledge search <query> # Semantic search
-```
-
-### Frontend Development
-
-```bash
-cd web
-npm install
-npm run dev         # Dev server (port 3000)
-npm run build       # Production build
-npm run lint        # ESLint
-```
-
-### Installation
-
-```bash
-python3.12 -m venv venv
-source venv/bin/activate
-pip install -e ".[ui]"      # Core + web UI
-pip install -e ".[all]"     # All optional dependencies
+cd web && npm install
+npm run dev                     # hot reload; needs `jarvis web --no-open` running
+npm run build && npm run lint
 ```
 
 ## Code Patterns
 
-### Adding a New Skill
+### Events
 
-Skills are defined in `jarvis/skills/`. Each skill module exports functions decorated for tool calling. Register new skills in `jarvis/core/tools.py`.
+A provider's `stream()` yields events (`jarvis/llm/types.py`). `runtime/agent.py` turns them into the turn events that both UIs render. Add a new kind of output as an event, not as a special case in a UI.
 
-### Adding a New Provider
+### Adding a provider
 
-Providers extend `BaseProvider` in `jarvis/providers/base.py`. Implement the required methods and register in the provider factory.
+An OpenAI-compatible provider is one `Spec` line in `jarvis/llm/catalog.py`. Anything else subclasses `Provider` in `jarvis/llm/base.py` and is built in `jarvis/llm/__init__.py`. An ACP agent needs no code: an entry with `acp: [command, ...]` in settings.
 
-### Personas
+### Adding a tool
 
-Personas are markdown files in `config/personas/` or `~/.jarvis/config/personas/`. They define the assistant's personality and behavior.
+A tool is a `Tool` in `jarvis/runtime/tools.py`, `file_tools.py` or `search_tools.py` (or in `services.py` when it needs settings or memory): a JSON schema, a risk (`safe`, `edit`, `exec`) and an async `run`.
 
-## Configuration
+### Permissions
 
-User configuration lives in `~/.jarvis/config/`:
-- `settings.yaml` - Model selection, context limits, integrations
-- `rules.md` - Safety constraints
-- `personas/` - Custom personas
-
-## Safety Rules
-
-The system uses `config/rules.md` to define which operations require user confirmation. Destructive file operations and shell commands are confirmed by default.
-
-## Key Dependencies
-
-- `ollama>=0.3.0` - Local LLM runtime
-- `chromadb>=0.4.0` - Vector database (local. Can also use Qdrant)
-- `rich>=13.0.0` - Terminal UI
-- `click>=8.0.0` - CLI framework
-- `sentence-transformers>=2.2.0` - Embeddings
-- `sqlalchemy>=2.0.0` - ORM for auth tables (optional, `[auth]` extra)
-- `passlib[bcrypt]>=1.7.0` - Password hashing (optional, `[auth]` extra)
+Two modes: `auto` and `bypass`. `decide()` in `runtime/agent.py` is the only place that decides whether a tool call asks first.
 
 ## Development Notes
 
-- Python 3.13+ is not supported due to dependency conflicts
-- The web UI runs on port 7777 (backend) and 3000 (frontend dev server)
-- Conversation history is stored in `memory/jarvis.db`
-- Vector embeddings are stored in `knowledge/chroma_db/`
-- Auth is optional: `JARVIS_AUTH_ENABLED=true` enables it, `JARVIS_EMAIL_VERIFICATION=false` skips email verify
-- All dependencies are managed via `pyproject.toml` (no requirements.txt)
+- Tests use a scripted provider (`tests/conftest.py`). No test may call a real model or the network.
+- Settings live in `~/.jarvis/config/settings.yaml`. `JARVIS_DATA_DIR` moves the data folder.
+- The web server listens on 127.0.0.1 and checks the request origin. Keep both.
+- This repository is public. Never put personal details, account ids, tokens or machine paths in code, tests, docs or fixtures.
 
 # Version Control
 
