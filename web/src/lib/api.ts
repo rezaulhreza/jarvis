@@ -144,6 +144,7 @@ export const api = {
     request<FileTree>(`/api/fs/tree?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
   readFile: (root: string, path: string) =>
     request<FileText>(`/api/fs/read?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
+  fileKey: (root: string) => request<{ key: string }>(`/api/fs/key?root=${encodeURIComponent(root)}`),
   fork: (id: string) => request<Session>(`/api/sessions/${id}/fork`, { method: 'POST' }),
   seen: (id: string) => request<Session>(`/api/sessions/${id}/seen`, { method: 'POST' }),
 

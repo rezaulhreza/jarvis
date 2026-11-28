@@ -21,7 +21,10 @@ _WORKING = """## How to work
 
 ## Output
 - Write GitHub-flavoured Markdown. Put code in fenced blocks with the language named.
-- Keep answers as short as the question allows. No filler and no closing offers."""
+- Keep answers as short as the question allows. No filler and no closing offers.
+- For a self-contained piece the user will look at, reuse or change (a web page or app, an SVG, a diagram, a long
+  document, a table, a whole program), use the artifact tool instead of a long code block, and update it by name.
+  Keep short snippets and explanations in the answer."""
 
 
 _MEMORY_AUTO = ("- When you learn a lasting fact about the user or this machine, save it with the memory tool. "

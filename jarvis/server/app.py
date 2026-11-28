@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import mimetypes
 import os
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -24,18 +27,21 @@ from ..llm import ProviderError
 from ..llm.catalog import BY_ID, flag
 from ..runtime import computer, local_voice, media
 from ..runtime.agent import Agent, Turn
+from ..runtime.artifacts import ArtifactError
 from ..runtime.config import EFFORTS, PERMISSION_MODES, ConfigError
 from ..runtime.memory import MemoryError_
 from ..runtime.projects import ProjectError, git_branch
 from ..runtime.projects import normal as normal_path
 from ..runtime.prompts import system_prompt
 from ..runtime.services import Services
+from . import previews
 from . import terminal as pty_terminal
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}  # the terminal accepts connections from these only
 _TREE_SKIP = {".git", ".DS_Store", "node_modules", "__pycache__", ".venv"}
 _READ_MAX = 512 * 1024  # the file viewer shows this much of a file
+_RAW_MAX = 200 * 1024 * 1024  # the largest file the previews serve as it is (a video, say)
 _TREE_MAX = 2000  # entries of one folder the file tree lists
 _PRIVATE_READS = ("/api/fs/", "/api/projects", "/api/info")
 _IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
@@ -55,7 +61,10 @@ def web_dist() -> Path | None:
 
 
 _PREVIEW_MAX = 15 * 1024 * 1024
-_PREVIEW_TYPES = _IMAGE_TYPES | {"application/pdf"}
+_PREVIEW_TYPES = _IMAGE_TYPES | {"application/pdf", "image/svg+xml"}
+# Served as they are too: the browser plays them, or the preview reads them (GET /api/sessions/{id}/preview).
+_PREVIEW_PREFIXES = ("video/", "audio/")
+_PREVIEW_SUFFIXES = (".xlsx", ".xls", ".docx")
 
 
 def _preview(session: dict[str, Any] | None, path: str, messages: list[dict[str, Any]]) -> tuple[Path, str] | None:
@@ -82,6 +91,8 @@ def _preview(session: dict[str, Any] | None, path: str, messages: list[dict[str,
         media_type = mimetypes.guess_type(target.name)[0] or ""
         if media_type in _PREVIEW_TYPES:
             return target, media_type
+        if media_type.startswith(_PREVIEW_PREFIXES) or target.suffix.lower() in _PREVIEW_SUFFIXES:
+            return target, previews.content_type(target, b"\0")
         with target.open("rb") as handle:
             head = handle.read(8192)
     except (OSError, ValueError, RuntimeError):
@@ -118,6 +129,12 @@ def _mentioned(path: str, messages: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _same_site(request: Request) -> bool:
+    """True for a request from Jarvis's own pages. A browser marks a request from another site ``cross-site``."""
+    return _origin_allowed(request.headers.get("origin"), request.headers.get("host")) \
+        and request.headers.get("sec-fetch-site") != "cross-site"
+
+
 def _origin_allowed(origin: str | None, host: str | None) -> bool:
     """True for no origin (not a browser), this server's own origin, or a page on this machine."""
     if not origin:
@@ -133,6 +150,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     agent = Agent(services)
     default_cwd = cwd or os.getcwd()
     sockets: set[WebSocket] = set()
+    raw_secret = secrets.token_bytes(32)  # names folders in raw-file addresses; new each time the server starts
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -313,9 +331,47 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         if served is None:
             raise HTTPException(404, "No such file.")
         target, media_type = served
+        policy = previews.SANDBOX if media_type == "image/svg+xml" else "default-src 'none'; style-src 'unsafe-inline'"
         return FileResponse(target, media_type=media_type,
                             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-                                     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+                                     "Content-Security-Policy": policy})
+
+    @app.get("/api/sessions/{session_id}/preview")
+    async def session_preview(session_id: str, path: str, request: Request):
+        """A spreadsheet or Word file the chat works with, as data for the preview. The same rules as /file."""
+        if not _same_site(request):
+            return JSONResponse({"detail": "Requests from other sites are not allowed."}, status_code=403)
+        found = services.store.session(session_id)
+        served = _preview(found, path, services.store.messages(session_id) if found else [])
+        if served is None:
+            raise HTTPException(404, "No such file.")
+        return await structured_preview(served[0])
+
+    # --- artifacts -------------------------------------------------------------
+
+    @app.get("/api/sessions/{session_id}/artifacts")
+    async def artifacts(session_id: str, request: Request):
+        """The chat's artifacts, newest change first, each with its versions."""
+        if not _same_site(request):
+            return JSONResponse({"detail": "Requests from other sites are not allowed."}, status_code=403)
+        try:
+            return {"artifacts": services.artifacts.list(session_id)}
+        except ArtifactError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.get("/api/sessions/{session_id}/artifacts/{artifact_id}/{version}")
+    async def artifact_file(session_id: str, artifact_id: str, version: int, request: Request):
+        """One version of an artifact, as its own type. A page runs in a sandbox of its own."""
+        if not _same_site(request):
+            return JSONResponse({"detail": "Requests from other sites are not allowed."}, status_code=403)
+        try:
+            target, meta = services.artifacts.file(session_id, artifact_id, version)
+        except ArtifactError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        media_type = previews.content_type(target, b"")
+        name = f"{artifact_id}{target.suffix}"
+        return FileResponse(target, media_type=media_type,
+                            headers={**previews.headers(media_type), "X-Artifact-Name": name})
 
     @app.patch("/api/sessions/{session_id}")
     async def rename_session(session_id: str, body: dict[str, Any]):
@@ -366,6 +422,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
                 turn.cancel()
                 await turn.wait()
             agent.forget(target)
+            services.artifacts.forget(target)
             ok = services.store.delete_session(target) or ok
         return {"ok": ok}
 
@@ -491,6 +548,60 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         if base not in roots() or not target.is_relative_to(base):
             raise HTTPException(404, "No such file.")
         return base, target
+
+    async def structured_preview(target: Path) -> dict[str, Any]:
+        try:
+            if target.stat().st_size > _RAW_MAX:
+                raise HTTPException(413, "This file is too large to preview.")
+            return await asyncio.to_thread(previews.structured, target)
+        except previews.PreviewError as exc:
+            raise HTTPException(415, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(403, "That file cannot be read.") from exc
+
+    @app.get("/api/fs/raw/{key}/{path:path}")
+    async def raw_file(key: str, path: str, request: Request):
+        """A file of a known folder as it is, for the previews: pictures, video, audio, PDF, pages.
+
+        ``key`` names the folder (GET /api/fs/key): a secret of this server, so another site cannot guess an
+        address, and a page's relative links still resolve to the files beside it. A page in a sandboxed frame
+        has no origin, so its requests count as cross-site and carry no referrer: the key is what lets them in.
+        A page or SVG runs in a sandbox of its own, and unknown binary data is a download.
+        """
+        if not _origin_allowed(request.headers.get("origin"), request.headers.get("host")):
+            return JSONResponse({"detail": "Requests from other sites are not allowed."}, status_code=403)
+        base = next((root for root in roots() if hmac.compare_digest(raw_key(root), key)), None)
+        if base is None:
+            raise HTTPException(404, "No such file.")
+        _, target = inside_root(str(base), path)
+        if not target.is_file():
+            raise HTTPException(404, "No such file.")
+        try:
+            if target.stat().st_size > _RAW_MAX:
+                raise HTTPException(413, f"The file is larger than {_RAW_MAX // (1024 * 1024)} MB.")
+            with target.open("rb") as handle:
+                head = handle.read(8192)
+        except OSError as exc:
+            raise HTTPException(403, "That file cannot be read.") from exc
+        media_type = previews.content_type(target, head)
+        return FileResponse(target, media_type=media_type, headers=previews.headers(media_type))
+
+    @app.get("/api/fs/preview")
+    async def file_preview(root: str, path: str):
+        """A spreadsheet (its sheets' first rows) or a Word file (as Markdown), for the preview."""
+        _, target = inside_root(root, path)
+        if not target.is_file():
+            raise HTTPException(404, "No such file.")
+        return await structured_preview(target)
+
+    def raw_key(root: Path) -> str:
+        return hmac.new(raw_secret, str(root).encode(), hashlib.sha256).hexdigest()[:32]
+
+    @app.get("/api/fs/key")
+    async def file_key(root: str):
+        """The key that names a known folder in raw-file addresses (GET /api/fs/raw/{key}/{path})."""
+        base, _ = inside_root(root)
+        return {"key": raw_key(base)}
 
     @app.get("/api/fs/tree")
     async def file_tree(root: str, path: str = ""):

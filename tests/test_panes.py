@@ -145,6 +145,19 @@ def test_the_desktop_window_opens_only_pages_on_this_machine():
     assert opened == ["http://localhost:5173/"]
 
 
+def test_the_desktop_window_saves_artifacts_and_opens_local_pages_outside(tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url) or True)
+    target = tmp_path / "chosen.html"
+    window = type("Window", (), {"create_file_dialog": lambda self, kind, save_filename="": (str(target),)})()
+    api = WindowApi(0, None, save_dialog=30)
+    assert api.save_file("page.html", "<p>hi</p>") is None  # no window yet
+    api._window = window
+    assert api.save_file("../page.html", "<p>hi</p>") == str(target) and target.read_text() == "<p>hi</p>"
+    assert api.open_in_browser("http://127.0.0.1:7777/api/sessions/a/artifacts/page/1")
+    assert not api.open_in_browser("https://example.com") and opened == ["http://127.0.0.1:7777/api/sessions/a/artifacts/page/1"]
+
+
 def test_the_info_panel_shows_folder_context_and_connectors(services, work):
     with make_client(services, work) as client:
         chat = client.post("/api/sessions", json={}).json()

@@ -15,7 +15,7 @@ export interface Toast { id: number; text: string; level: 'info' | 'error' }
 export type SettingsTab = 'models' | 'routing' | 'voice' | 'web' | 'computer' | 'connectors' | 'skills' | 'workflows' | 'knowledge' | 'memory' | 'usage'
 export type PaneId = 'main' | 'side'
 /** The panes on the right: the project's files, a browser for pages on this machine, a terminal. */
-export type ToolPane = 'files' | 'browser' | 'terminal' | 'info'
+export type ToolPane = 'files' | 'browser' | 'terminal' | 'info' | 'artifacts'
 
 export interface Pane {
   activeId: string | null
@@ -229,6 +229,11 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
     patch.context = event.context as Context
   }
   setPane(id, patch)
+  if (event.type === 'tool.result' && !event.is_error && pane.activeId) {
+    // A new artifact opens in the Artifacts pane (lib/artifacts.ts listens), as it is made, not when a chat loads.
+    const made = next.items.find((item) => item.kind === 'tool' && item.id === event.id && item.name === 'artifact')
+    if (made) window.dispatchEvent(new CustomEvent('jarvis:artifact', { detail: { sessionId: pane.activeId, tool: made } }))
+  }
 }
 
 /**
