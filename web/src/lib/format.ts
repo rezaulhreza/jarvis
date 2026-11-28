@@ -1,4 +1,4 @@
-import type { ToolItem } from './types'
+import type { RunState, ToolItem } from './types'
 
 /** Read what can be read from JSON that is still being streamed. */
 export function partialJson(text: string): Record<string, unknown> | null {
@@ -153,3 +153,8 @@ export function modelName(providers: { id: string; label: string; kind: string }
 export function count(number: number, word: string): string {
   return `${number} ${word}${number === 1 ? '' : 's'}`
 }
+
+const RUN_LABEL: Record<RunState, string> = { running: 'Running', waiting: 'Needs you', done: 'Done', error: 'Failed', stopped: 'Stopped' }
+
+/** The words for the state of a session another chat started. */
+export const runLabel = (run: RunState): string => RUN_LABEL[run]

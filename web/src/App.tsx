@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { PanelLeft, PanelRight, SquarePen, Target, WifiOff, X } from 'lucide-react'
+import { CircleStop, PanelLeft, PanelRight, SquarePen, Target, WifiOff, X } from 'lucide-react'
 import clsx from 'clsx'
 import { Composer } from './components/Composer'
 import { EmptyState } from './components/EmptyState'
@@ -13,6 +13,9 @@ import { PictureViewer } from './components/Preview'
 import { VoiceChip, VoiceOutline } from './components/VoiceMode'
 import { WakeChip } from './components/WakeWord'
 import { Transcript } from './components/Transcript'
+import { PaneLauncher, ToolPanes } from './components/ToolPanes'
+import { StateDot } from './components/Sessions'
+import { runLabel } from './lib/format'
 import { actions, getState, PaneContext, paneBusy, useStore } from './lib/store'
 import { shortPath } from './lib/format'
 import { turnText } from './lib/turn'
@@ -31,21 +34,31 @@ function ChatPane({ id }: { id: PaneId }) {
   const sidebarHidden = useStore((state) => state.sidebarHidden)
   const hasSide = useStore((state) => state.side !== null)
   const project = useStore((state) => state.project)
+  const parentTitle = useStore((state) => (session?.parent ? state.known[session.parent]?.title ?? state.sessions.find((item) => item.id === session.parent)?.title : undefined))
+  const withTools = useStore((state) => state.tools.length > 0) // the right-hand panes share the width
   if (!pane) return null
   const main = id === 'main'
+  const started = !main && Boolean(session?.parent) // a session the main chat (or another) started
   // The folder of the open chat, or the one a new chat starts in.
   const folder = session?.cwd ?? (pane?.activeId ? null : project) ?? appCwd ?? null
   return (
     <PaneContext.Provider value={id}>
-      <section data-pane={id} aria-label={main ? 'Chat' : 'Side chat'}
-        className={clsx('flex min-w-0 flex-col bg-bg', main ? 'flex-1' : 'border-line max-lg:fixed max-lg:inset-0 max-lg:z-30 lg:w-[min(44%,38rem)] lg:shrink-0 lg:border-l')}>
+      <section data-pane={id} aria-label={main ? 'Chat' : started ? 'Session' : 'Side chat'}
+        className={clsx('flex min-w-0 flex-col bg-bg', main ? 'flex-1' : 'border-line max-lg:fixed max-lg:inset-0 max-lg:z-30 lg:shrink-0 lg:border-l',
+          !main && (withTools ? 'lg:w-[min(32%,30rem)]' : 'lg:w-[min(44%,38rem)]'))}>
         <header className="chrome flex h-11 shrink-0 items-center gap-1 border-b border-line px-2">
           {main && (
             <button type="button" className={clsx('icon-btn', !sidebarHidden && 'md:hidden')} aria-label="Show the chat list" title="Show the chat list (Ctrl+B)"
               onClick={() => actions.toggleChatList()}><PanelLeft size={17} /></button>
           )}
           <span className="min-w-0 flex-1 truncate px-1.5 text-[14px] font-medium">
-            {!main && <span className="mr-2 rounded border border-line px-1.5 py-px text-[11.5px] font-normal text-muted">Side chat</span>}
+            {!main && !started && <span className="mr-2 rounded border border-line px-1.5 py-px text-[11.5px] font-normal text-muted">Side chat</span>}
+            {started && session?.run && (
+              <span className="mr-2 inline-flex items-center gap-1 rounded border border-line px-1.5 py-px align-[1px] text-[11.5px] font-normal text-muted"
+                title={parentTitle ? `Started from ${parentTitle}` : undefined}>
+                <StateDot run={session.run} /> {runLabel(session.run)}
+              </span>
+            )}
             {session?.title ?? 'New chat'}
           </span>
           {main && <VoiceChip />}
@@ -69,7 +82,13 @@ function ChatPane({ id }: { id: PaneId }) {
             <button type="button" className={clsx('icon-btn', !sidebarHidden && 'md:hidden')} aria-label="New chat" title="New chat (Ctrl+Shift+O)"
               onClick={() => actions.startChatIn(null)}><SquarePen size={16} /></button>
           )}
-          {!main && <button type="button" className="icon-btn" aria-label="Close the side chat" title="Close the side chat" onClick={() => actions.closeSide()}><X size={17} /></button>}
+          {started && session && (session.run === 'running' || session.run === 'waiting') && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void actions.stopSession(session.id)} title="Stop this session">
+              <CircleStop size={14} aria-hidden /> Stop
+            </button>
+          )}
+          {main && <PaneLauncher />}
+          {!main && <button type="button" className="icon-btn" aria-label={started ? 'Close the session' : 'Close the side chat'} title={started ? 'Close the session' : 'Close the side chat'} onClick={() => actions.closeSide()}><X size={17} /></button>}
         </header>
         {pane.loading ? <div className="min-h-0 flex-1" aria-busy="true" />
           : pane.entries.length ? <Transcript entries={pane.entries} />
@@ -127,6 +146,9 @@ export default function App() {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return
       const key = event.key.toLowerCase()
       if (event.shiftKey && key === 'o') { event.preventDefault(); actions.startChatIn(null) }
+      else if (event.shiftKey && key === 'b') { event.preventDefault(); actions.toggleTool('browser') }
+      else if (event.shiftKey && key === 'f') { event.preventDefault(); actions.toggleTool('files') }
+      else if (!event.shiftKey && key === 'j') { event.preventDefault(); actions.toggleTool('terminal') }
       else if (!event.shiftKey && key === 'b') { event.preventDefault(); actions.toggleChatList() }
       else if (!event.shiftKey && key === ',') { event.preventDefault(); actions.openSettings(state.settings ? null : 'models') }
     }
@@ -151,6 +173,7 @@ export default function App() {
         <div className="flex min-h-0 flex-1">
           <ChatPane id="main" />
           <ChatPane id="side" />
+          <ToolPanes />
         </div>
       </main>
 

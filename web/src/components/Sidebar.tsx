@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, FolderPlus, Monitor, Moon, PanelLeft, Pencil, Plus, Search, Settings, SquarePen, Sun, Trash2, X } from 'lucide-react'
 import clsx from 'clsx'
-import { relativeTime, shortPath } from '../lib/format'
+import { relativeTime, runLabel, shortPath } from '../lib/format'
 import { isUnseen, markSeen, useSeen } from '../lib/seen'
 import { actions, useStore } from '../lib/store'
 import { useTheme } from '../lib/theme'
 import type { Project, Session } from '../lib/types'
+import { StateDot } from './Sessions'
 
 // The chat list, grouped like a desktop app: one group per project, and "This computer" for chats
-// started outside a project. A chat's side chat sits under it.
+// started outside a project. A chat's side chat and the sessions it started sit under it.
 
 const FOLD_KEY = 'jarvis.folded'
 const OPEN_GROUPS = 3 // groups after the most recent few start folded
@@ -100,13 +101,14 @@ function Row({ session, active, busy, unseen, side, depth = 0 }: {
             active ? 'bg-accent-soft font-medium' : 'hover:bg-sunken', depth > 0 && !active && 'text-ink-2')}>
           <span className="min-w-0 flex-1 truncate">{session.title}</span>
           <span className="flex shrink-0 items-center group-focus-within:invisible group-hover:invisible">
-            {busy || unseen ? <Dot busy={busy} unseen={unseen} /> : <span className="text-[11.5px] text-muted">{relativeTime(session.updated_at)}</span>}
+            {session.run ? <span title={runLabel(session.run)} className="flex items-center"><StateDot run={session.run} /></span>
+              : busy || unseen ? <Dot busy={busy} unseen={unseen} /> : <span className="text-[11.5px] text-muted">{relativeTime(session.updated_at)}</span>}
           </span>
         </button>
         <div className="absolute right-3 top-1/2 hidden -translate-y-1/2 gap-0.5 group-focus-within:flex group-hover:flex">
           {side && (
             <button type="button" className="icon-btn !h-6 !w-6 bg-surface" aria-expanded={childrenOpen}
-              aria-label={childrenOpen ? 'Hide the side chat' : 'Show the side chat'} onClick={() => setChildrenOpen(!childrenOpen)}>
+              aria-label={childrenOpen ? 'Hide the chats under this one' : 'Show the chats under this one'} onClick={() => setChildrenOpen(!childrenOpen)}>
               {childrenOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </button>
           )}
@@ -121,18 +123,32 @@ function Row({ session, active, busy, unseen, side, depth = 0 }: {
   )
 }
 
-/** A chat and, under it, its side chat. */
+/** A session this chat started, from the known rows. A text key keeps the selector stable. */
+function ChildRow({ id, sideActive, busy }: { id: string; sideActive: string | null | undefined; busy: Record<string, boolean> }) {
+  const child = useStore((state) => state.known[id])
+  if (!child) return null
+  return <Row session={child} depth={1} active={child.id === sideActive} busy={Boolean(busy[child.id])}
+    unseen={child.id !== sideActive && !busy[child.id] && isUnseen(child.id, child.updated_at)} />
+}
+
+/** A chat and, under it, its side chat and the sessions it started. */
 function ChatItem({ session }: { session: Session }) {
   const sideId = session.side ?? null
+  const children = session.children ?? []
+  const childKey = children.join(' ')
   const side = useStore((state) => (sideId ? state.known[sideId] : undefined))
   const mainId = useStore((state) => state.main.activeId)
   const sideActive = useStore((state) => state.side?.activeId)
   const busy = useStore((state) => state.busy)
   useSeen()
   useEffect(() => { if (sideId) void actions.loadSide(sideId) }, [sideId])
-  const sideRow = side ? (
-    <Row key={side.id} session={side} depth={1} active={side.id === sideActive} busy={Boolean(busy[side.id])}
-      unseen={side.id !== sideActive && !busy[side.id] && isUnseen(side.id, side.updated_at)} />
+  useEffect(() => { for (const id of childKey.split(' ').filter(Boolean)) void actions.loadSide(id) }, [childKey])
+  const sideRow = side || children.length ? (
+    <>
+      {side && <Row key={side.id} session={side} depth={1} active={side.id === sideActive} busy={Boolean(busy[side.id])}
+        unseen={side.id !== sideActive && !busy[side.id] && isUnseen(side.id, side.updated_at)} />}
+      {children.map((id) => <ChildRow key={id} id={id} sideActive={sideActive} busy={busy} />)}
+    </>
   ) : undefined
   return (
     <Row session={session} active={session.id === mainId} busy={Boolean(busy[session.id])} side={sideRow}

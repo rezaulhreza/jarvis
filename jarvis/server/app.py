@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import mimetypes
 import os
 from contextlib import asynccontextmanager
@@ -25,12 +26,18 @@ from ..runtime import computer, media
 from ..runtime.agent import Agent, Turn
 from ..runtime.config import EFFORTS, PERMISSION_MODES, ConfigError
 from ..runtime.memory import MemoryError_
-from ..runtime.projects import ProjectError
+from ..runtime.projects import ProjectError, git_branch
 from ..runtime.projects import normal as normal_path
+from ..runtime.prompts import system_prompt
 from ..runtime.services import Services
+from . import terminal as pty_terminal
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-_PRIVATE_READS = ("/api/fs/", "/api/projects")
+_LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}  # the terminal accepts connections from these only
+_TREE_SKIP = {".git", ".DS_Store", "node_modules", "__pycache__", ".venv"}
+_READ_MAX = 512 * 1024  # the file viewer shows this much of a file
+_TREE_MAX = 2000  # entries of one folder the file tree lists
+_PRIVATE_READS = ("/api/fs/", "/api/projects", "/api/info")
 _IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 _MAX_UPLOAD = 25 * 1024 * 1024
 _SECTIONS = {"voice": ("stt", "tts", "voice", "wake_word"), "media": ("image",), "knowledge": ("embeddings",),
@@ -141,7 +148,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         for socket in list(sockets):
             asyncio.ensure_future(_send(socket, payload))
 
-    agent.on_session_change = lambda session: broadcast({"type": "session", "session": _public_session(session)})
+    agent.on_session_change = lambda session: broadcast({"type": "session", "session": _public_session(session, agent)})
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -252,10 +259,10 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
 
     @app.get("/api/sessions")
     async def sessions(q: str = "", project: str | None = None):
-        # A side chat belongs to its chat and is opened from it, so it is not in the list.
+        # A side chat and a session another chat started belong to that chat and show under it, not in the list.
         cwd = normal_path(project) if project else None
         return {"sessions": [_public_session(s, agent) for s in services.store.sessions(q, cwd=cwd)
-                             if not s["state"].get("side_of")]}
+                             if not s["state"].get("side_of") and not s["state"].get("parent")]}
 
     @app.post("/api/sessions")
     async def create_session(body: dict[str, Any] | None = None):
@@ -308,8 +315,14 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         parent = services.store.session(state["side_of"]) if state.get("side_of") else None
         if parent and parent["state"].get("side") == session_id:
             services.store.update_session(parent["id"], state={k: v for k, v in parent["state"].items() if k != "side"})
+        starter = services.store.session(state["parent"]) if state.get("parent") else None
+        if starter:
+            children = [child for child in starter["state"].get("children") or [] if child != session_id]
+            services.store.update_session(starter["id"], state={**starter["state"], "children": children})
+            agent.changed(starter["id"])
         ok = False
-        for target in [session_id, state.get("side")]:  # the side chat goes with its chat
+        # The side chat and the sessions this chat started go with it.
+        for target in [session_id, state.get("side"), *(state.get("children") or [])]:
             if not target:
                 continue
             turn = agent.active(target)
@@ -327,6 +340,15 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         if copy is None:
             raise HTTPException(404, "No such chat.")
         return _public_session(copy, agent)
+
+    @app.post("/api/sessions/{session_id}/stop")
+    async def stop_session(session_id: str):
+        """Stop the running turn of a chat, for example a session another chat started."""
+        turn = agent.active(session_id)
+        if turn:
+            turn.cancel()
+            await turn.wait()
+        return {"ok": bool(turn)}
 
     @app.post("/api/sessions/{session_id}/undo")
     async def undo(session_id: str):
@@ -379,6 +401,110 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     async def remove_project(path: str):
         """Take a project off the list. Its chats and the folder itself stay as they are."""
         return {"ok": services.projects.remove(path)}
+
+    def roots() -> list[Path]:
+        """The folders the Files pane may show: the start folder, the projects and the folders chats work in."""
+        paths = {default_cwd, *(row["path"] for row in services.projects.list()), *services.store.chat_folders()}
+        found = []
+        for path in paths:
+            try:
+                found.append(Path(path).expanduser().resolve())
+            except (OSError, RuntimeError):
+                continue
+        return found
+
+    def inside_root(root: str, path: str = "") -> tuple[Path, Path]:
+        """(root, target) when the root is a known folder and the target is in it. Else 404, the same for all."""
+        if not root or "\0" in root or "\0" in path:
+            raise HTTPException(404, "No such file.")
+        try:
+            base = Path(root).expanduser().resolve()
+            target = (base / path).resolve() if path else base
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(404, "No such file.") from exc
+        if base not in roots() or not target.is_relative_to(base):
+            raise HTTPException(404, "No such file.")
+        return base, target
+
+    @app.get("/api/fs/tree")
+    async def file_tree(root: str, path: str = ""):
+        """One folder of a project, for the Files pane: folders first, then files, sorted by name."""
+        base, folder = inside_root(root, path)
+        if not folder.is_dir():
+            raise HTTPException(404, "No such folder.")
+        entries = []
+        try:
+            with os.scandir(folder) as found:
+                for entry in found:
+                    if entry.name in _TREE_SKIP:
+                        continue
+                    try:
+                        is_dir = entry.is_dir()
+                        size = None if is_dir else entry.stat().st_size
+                    except OSError:
+                        continue
+                    entries.append({"name": entry.name, "path": str((folder / entry.name).relative_to(base)),
+                                    "dir": is_dir, "size": size})
+        except PermissionError as exc:
+            raise HTTPException(403, "Your account has no permission to read that folder.") from exc
+        entries.sort(key=lambda item: (not item["dir"], item["name"].casefold()))
+        return {"root": str(base), "path": "" if folder == base else str(folder.relative_to(base)),
+                "entries": entries[:_TREE_MAX], "more": max(0, len(entries) - _TREE_MAX)}
+
+    @app.get("/api/fs/read")
+    async def read_file(root: str, path: str):
+        """The text of a file in a project, for the file viewer. A binary file is reported, not sent."""
+        _, target = inside_root(root, path)
+        if not target.is_file():
+            raise HTTPException(404, "No such file.")
+        try:
+            size = target.stat().st_size
+            with target.open("rb") as handle:
+                data = handle.read(_READ_MAX)
+        except OSError as exc:
+            raise HTTPException(403, "That file cannot be read.") from exc
+        if b"\0" in data[:8192]:
+            return {"path": path, "size": size, "binary": True, "text": "", "truncated": False}
+        return {"path": path, "size": size, "binary": False, "text": data.decode("utf-8", errors="replace"),
+                "truncated": size > _READ_MAX}
+
+    @app.get("/api/info")
+    async def info(session: str = "", folder: str = ""):
+        """The info panel: where the chat works, how full its context is, and the connectors.
+
+        The context breakdown is an estimate (about 4 characters to a token) except ``used`` and ``window``,
+        which the provider reported after the last turn.
+        """
+        found = services.store.session(session) if session else None
+        cwd = (found or {}).get("cwd") or folder or default_cwd
+        context = ((found or {}).get("state") or {}).get("context") or {}
+        tokens = lambda text: len(text) // 4  # noqa: E731
+        memory = tokens((services.memory.prompt() or "") + (services.skills.prompt() or ""))
+        system = max(0, tokens(system_prompt(services, services.settings.chat["persona"], cwd)) - memory)
+        tool_rows = [{"name": tool.name, "description": tool.description, "parameters": tool.parameters}
+                     for tool in services.tools(session or None)]
+        tool_tokens = tokens(json.dumps(tool_rows))
+        used = context.get("used")
+        fixed = system + tool_tokens + memory
+        if used and used >= fixed:
+            messages = used - fixed
+        else:  # no total yet, or one that left parts out: estimate the conversation from its text
+            messages = tokens(json.dumps([m["content"] for m in services.store.messages(session)])) if found else 0
+        window = context.get("window")
+        if not window and found and found.get("provider"):
+            setting = services.settings.provider(found["provider"]).get("context_window")
+            window = setting if isinstance(setting, int) else None
+        folder_path = Path(cwd)
+        project = next((row for row in services.projects.list() if row["path"] == cwd), None)
+        return {
+            "folder": cwd, "project": project["name"] if project else None,
+            "branch": git_branch(folder_path) if folder_path.is_dir() else None,
+            "provider": (found or {}).get("provider"), "model": (found or {}).get("model"),
+            "context": {"used": used, "window": window, "measured": bool(used),
+                        "parts": {"messages": messages, "system": system, "tools": tool_tokens, "memory": memory}},
+            "connectors": [{"name": row["name"], "ready": row["ready"], "tools": row["tools"], "error": row["error"]}
+                           for row in services.connectors.status()],
+        }
 
     @app.get("/api/fs/dirs")
     async def folders(path: str | None = None):
@@ -678,6 +804,54 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             for task in followers.values():
                 task.cancel()
 
+    @app.websocket("/ws/terminal")
+    async def terminal(socket: WebSocket, cwd: str = "", cols: int = 80, rows: int = 24):
+        """The user's shell in a pseudo-terminal. Only for a page on this machine, from this machine."""
+        if not _origin_allowed(socket.headers.get("origin"), socket.headers.get("host")) \
+                or not socket.client or socket.client.host not in _LOOPBACK:
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        if not pty_terminal.SUPPORTED:
+            await _send(socket, {"type": "exit", "message": "The terminal needs macOS or Linux."})
+            await socket.close()
+            return
+        folder = default_cwd
+        if cwd:
+            try:
+                folder = str(inside_root(cwd)[1])
+            except HTTPException:
+                pass  # not a known folder: the start folder
+        try:
+            shell = pty_terminal.Terminal(folder, cols=cols, rows=rows)
+        except (OSError, RuntimeError) as exc:
+            await _send(socket, {"type": "exit", "message": f"The terminal could not start: {exc}"})
+            await socket.close()
+            return
+
+        async def pump() -> None:
+            async for text in shell.output():
+                if not await _send(socket, {"type": "output", "data": text}):
+                    return
+            await _send(socket, {"type": "exit", "message": "The shell exited."})
+
+        reader = asyncio.create_task(pump())
+        try:
+            while True:
+                kind, message = pty_terminal.parse(await socket.receive_json())
+                if kind == "input" and isinstance(message.get("data"), str):
+                    shell.write(message["data"])
+                elif kind == "resize":
+                    try:
+                        shell.resize(int(message.get("cols") or 80), int(message.get("rows") or 24))
+                    except (TypeError, ValueError):
+                        pass
+        except (WebSocketDisconnect, RuntimeError, ValueError):
+            pass
+        finally:
+            reader.cancel()
+            shell.close()
+
     # --- the web UI ------------------------------------------------------------
 
     dist = web_dist()
@@ -763,9 +937,19 @@ def _public_session(session: dict[str, Any] | None, agent: Agent | None = None) 
             "created_at": session.get("created_at"), "updated_at": session.get("updated_at"),
             "context": state.get("context"), "compacted": bool(state.get("compact")), "todos": state.get("todos") or [],
             "goal": state.get("goal"), "side_of": state.get("side_of"), "side": state.get("side"),
+            # A session another chat started: that chat's id and the session's state; on a chat, the ones it started.
+            "parent": state.get("parent"), "children": state.get("children") or [],
+            "run": agent.run_state(session) if agent and session.get("id") else state.get("run"),
+            "activity": _activity(session, agent),
             # Tokens and cost so far (llm/pricing.py totals), saved after each turn. None before the first one.
             "totals": state.get("totals"),
             "busy": bool(agent and session.get("id") and agent.active(session["id"]))}
+
+
+def _activity(session: dict[str, Any], agent: Agent | None) -> str | None:
+    """What a running session another chat started does now, from its latest tool call."""
+    turn = agent.active(session["id"]) if agent and session.get("id") else None
+    return (turn.activity or None) if turn and session.get("state", {}).get("parent") else None
 
 
 def _check_route(services: Services, name: str, value: Any) -> None:

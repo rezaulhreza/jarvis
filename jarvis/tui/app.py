@@ -517,6 +517,9 @@ class JarvisApp(App[None]):
         if message["role"] == "user":
             if message.get("meta", {}).get("origin") == "goal":
                 await self.add(goal_note(message["content"]))
+            elif message.get("meta", {}).get("origin") == "session":
+                for ref in message["meta"].get("reports") or [{}]:
+                    await self.add(Note(f"Report from the session {ref.get('title', '')}".strip() + "."))
             else:
                 await self.add(UserMessage(message["content"]))
             return
@@ -666,6 +669,8 @@ class JarvisApp(App[None]):
             if event.get("origin") == "goal":
                 await self.add(goal_note(event["content"]))  # written by Jarvis, not by the user
                 return
+            if event.get("origin") == "session":
+                return  # a session's report: the child_report event shows it
             if self.steering:
                 self.steering.pop(0)
             self.show_queue()
@@ -679,6 +684,9 @@ class JarvisApp(App[None]):
             self._usage, self._ctx = event["usage"], event["context"]
         elif kind == "notice":
             await self.add(Note(event["text"], event["level"]))
+        elif kind == "child_report":
+            first = (event.get("report") or "").strip().splitlines()[:1]
+            await self.add(Note(f"Report from the session {event.get('title', '')}: " + (first[0][:200] if first else "no answer.")))
         elif kind == "turn.end":
             await self.end_answer()
             if self._spoken is not None:

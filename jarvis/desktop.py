@@ -15,7 +15,9 @@ import sys
 import threading
 import time
 from typing import Any
+from urllib.parse import urlparse
 
+_LOCAL_PAGE_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 
@@ -25,9 +27,17 @@ class WindowApi:
     pywebview exposes the public methods only, so the window itself stays out of reach.
     """
 
-    def __init__(self, folder_dialog: int):
+    def __init__(self, folder_dialog: int, webview: Any = None):
         self._folder_dialog = folder_dialog
+        self._webview = webview
         self._window: Any = None
+
+    def open_page(self, url: str) -> bool:
+        """Open a page on this machine (a dev server, say) in a window of its own, for the Browser pane."""
+        if self._webview is None or not local_page(url):
+            return False
+        self._webview.create_window(urlparse(url).netloc, url, width=1100, height=760)
+        return True
 
     def pick_folder(self) -> str | None:
         """Open the system's own folder dialog. The chosen folder, or None when the user cancels."""
@@ -37,6 +47,15 @@ class WindowApi:
         if not chosen:
             return None
         return str(chosen if isinstance(chosen, str) else chosen[0])
+
+
+def local_page(url: str) -> bool:
+    """True for an http or https address on this machine. The Browser pane opens nothing else."""
+    try:
+        parsed = urlparse(str(url))
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and parsed.hostname in _LOCAL_PAGE_HOSTS
 
 
 def _folder_dialog(webview: Any) -> int:
@@ -142,7 +161,7 @@ def launch(port: int = 0, cwd: str | None = None) -> None:
             time.sleep(0.1)
     else:
         raise RuntimeError("The local server did not start.")
-    api = WindowApi(_folder_dialog(webview))
+    api = WindowApi(_folder_dialog(webview), webview)
     api._window = webview.create_window(f"Jarvis {__version__}", url, width=1240, height=820, min_size=(720, 520),
                                         text_select=True, js_api=api)
     try:

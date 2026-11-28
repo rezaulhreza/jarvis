@@ -1,5 +1,16 @@
 import type { AppState, Block, ChatSettings, FolderList, Limits, ModelRow, Project, ProviderRow, RewindResult, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
 
+/** One folder of a project in the Files pane. Paths are relative to the root. */
+export interface FileTree { root: string; path: string; entries: { name: string; path: string; dir: boolean; size: number | null }[]; more: number }
+export interface FileText { path: string; size: number; binary: boolean; text: string; truncated: boolean }
+
+/** The info panel: where the chat works, its context use (estimated parts) and the connectors. */
+export interface ChatInfo {
+  folder: string; project: string | null; branch: string | null; provider: string | null; model: string | null
+  context: { used: number | null; window: number | null; measured: boolean; parts: { messages: number; system: number; tools: number; memory: number } }
+  connectors: { name: string; ready: boolean; tools: number; error: string }[]
+}
+
 export interface Skill { name: string; description: string; body: string; own: boolean }
 
 export interface Connector {
@@ -96,6 +107,13 @@ export const api = {
     request<{ results: { name: string; description: string; stars: number; url: string }[] }>(`/api/skills/search?q=${encodeURIComponent(query)}`),
   installSkill: (url: string) => request<unknown>('/api/skills/install', json('POST', { url })),
 
+  info: (session: string | null, folder: string | null) =>
+    request<ChatInfo>(`/api/info?session=${encodeURIComponent(session ?? '')}&folder=${encodeURIComponent(folder ?? '')}`),
+  stopSession: (id: string) => request<{ ok: boolean }>(`/api/sessions/${id}/stop`, { method: 'POST' }),
+  fileTree: (root: string, path = '') =>
+    request<FileTree>(`/api/fs/tree?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
+  readFile: (root: string, path: string) =>
+    request<FileText>(`/api/fs/read?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
   fork: (id: string) => request<Session>(`/api/sessions/${id}/fork`, { method: 'POST' }),
 
   skills: () => request<{ skills: Skill[] }>('/api/skills'),
