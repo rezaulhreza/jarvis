@@ -94,6 +94,12 @@ async def transcribe(registry: Registry, audio: bytes, filename: str, mime: str,
             return await local_voice.transcribe(audio, filename, mime)
         except local_voice.VoiceError as exc:
             raise MediaError(str(exc)) from exc
+    if eleven := _elevenlabs(registry, "stt"):
+        try:
+            return await elevenlabs.transcribe(*eleven, audio, filename, mime, language,
+                                               registry.settings.section("voice").get("vocabulary"))
+        except elevenlabs.ElevenLabsError as exc:
+            raise MediaError(str(exc)) from exc
     provider, model = _endpoint(registry, registry.settings.section("voice").get("stt"), "speech-to-text", "voice.stt")
     headers = {"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {}
     data = {"model": model, "response_format": "json"}

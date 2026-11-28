@@ -1,6 +1,7 @@
 """Speech with the ElevenLabs API.
 
 Text to speech: https://elevenlabs.io/docs/api-reference/text-to-speech/stream
+Speech to text: https://elevenlabs.io/docs/api-reference/speech-to-text/convert
 
 ``runtime/media.py`` calls this when the route is ``elevenlabs/<model id>``.
 """
@@ -17,6 +18,13 @@ from ..llm.elevenlabs import ElevenLabsProvider
 from ..llm.openai_compat import _error_message
 
 OUTPUT_FORMAT = "mp3_44100_128"  # MP3, like a speech server; this one needs no particular plan
+
+# The limits of the key terms option. A term outside them would make the whole request fail.
+_MAX_TERMS = 1000
+_MAX_TERM_CHARS = 50
+_MAX_TERM_WORDS = 5
+_BAD_TERM_CHARS = frozenset("<>{}[]\\")
+
 
 class ElevenLabsError(Exception):
     pass
@@ -48,6 +56,16 @@ def _unreachable(provider: ElevenLabsProvider, what: str) -> ElevenLabsError:
                            "`jarvis voice setup` to use the built-in voice.")
 
 
+def key_terms(vocabulary: Any) -> list[str]:
+    """The ``voice.vocabulary`` words the API accepts."""
+    if not isinstance(vocabulary, list):
+        return []
+    terms = (str(item).strip() for item in vocabulary)
+    return [term for term in terms
+            if term and len(term) <= _MAX_TERM_CHARS and len(term.split()) <= _MAX_TERM_WORDS
+            and not _BAD_TERM_CHARS & set(term)][:_MAX_TERMS]
+
+
 async def speak(provider: ElevenLabsProvider, model: str, text: str, voice: Any) -> AsyncIterator[bytes]:
     """MP3 audio for ``text``, streamed. ``voice`` is an ElevenLabs voice id."""
     voice_id = str(voice or "").strip()
@@ -67,3 +85,29 @@ async def speak(provider: ElevenLabsProvider, model: str, text: str, voice: Any)
                     yield chunk
     except httpx.HTTPError as exc:
         raise _unreachable(provider, "text-to-speech") from exc
+
+
+async def transcribe(provider: ElevenLabsProvider, model: str, audio: bytes, filename: str, mime: str,
+                     language: str | None = None, vocabulary: Any = None) -> str:
+    """The text of one recording, in one request."""
+    headers = _headers(provider)
+    # Without tag_audio_events off, the text can hold sound labels such as "(laughter)".
+    data: dict[str, Any] = {"model_id": model, "tag_audio_events": "false"}
+    if language:
+        data["language_code"] = language
+    terms = key_terms(vocabulary)
+    if terms:
+        data["keyterms"] = terms  # one form field for each term, as in the official SDK
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.post(f"{provider.base_url}/speech-to-text", headers=headers, data=data,
+                                         files={"file": (filename, audio, mime)})
+    except httpx.HTTPError as exc:
+        raise _unreachable(provider, "speech-to-text") from exc
+    if response.status_code >= 400:
+        raise _fail("Speech-to-text", response)
+    try:
+        text = response.json()["text"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ElevenLabsError(f"{provider.spec.label} sent no transcript.") from exc
+    return str(text).strip()
