@@ -69,6 +69,9 @@ export function toolTitle(tool: ToolItem): { label: string; summary: string; det
   if (SHELLS.has(tool.name) && text('description')) {
     return { label: toolLabel(tool.name), summary: text('description'), detail: oneLine(text('command')), plain: true }
   }
+  if ((tool.name === 'Agent' || tool.name === 'Task') && text('description')) {
+    return { label: toolLabel(tool.name), summary: text('description'), detail: '', plain: true }
+  }
   if (tool.name === 'job') {
     return { label: 'Background command', summary: input.stop ? 'Stopped it' : 'Read its new output', detail: '', plain: true }
   }

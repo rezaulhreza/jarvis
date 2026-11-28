@@ -8,6 +8,7 @@ produced even when the turn is stopped or fails. Both UIs read the same events.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from typing import Any
 from ..llm import ProviderError, Request, complete
 from ..llm import types as ev
 from ..llm.base import Provider
-from ..llm.convert import fit_images, transcript
+from ..llm.convert import fit_images, one_line, transcript
 from ..llm.names import model_name
 from ..llm.pricing import Meter, combine, shown_cost
 from ..llm.types import Approval, Block, ToolSpec
@@ -675,6 +676,8 @@ class Turn:
         self.done = False
         self._subscribers: list[asyncio.Queue] = []
         self._approvals: dict[str, asyncio.Future] = {}
+        self._asked: set[str] = set()  # the ids of the calls the user was asked about
+        self._runs: dict[str, dict[int, dict[str, Any]]] = {}  # a provider's sub-agent runs, by tool call
         self._task: asyncio.Task | None = None
         self._blocks: list[Block] = []
         self._text = ""
@@ -833,6 +836,7 @@ class Turn:
             reason, error = "error", {"kind": "unknown", "message": f"Jarvis hit an internal error: {exc}", "hint": ""}
         finally:
             self._flush_partial()
+            self._settle_runs()
             self._close_open_calls("Stopped by the user." if reason == "cancelled" else "The turn ended before this ran.")
             for future in [*self._approvals.values(), *self._questions.values()]:
                 if not future.done():
@@ -1109,6 +1113,8 @@ class Turn:
             self._add_result(data.pop("id"), ToolResult(clip(data.pop("output")), data.pop("is_error"), data.pop("meta"),
                                                         data.pop("images", None) or []),
                              origin=data.pop("origin"), **data)
+        elif kind.startswith("run."):
+            self._keep_run(event)
         elif kind == "usage":
             self._count(event.data)
         elif kind == "model":
@@ -1199,9 +1205,48 @@ class Turn:
         if note:  # the size rule for every picture, before it is stored or shown
             result.output = f"{result.output}\n{note}" if result.output else note
         pictures = {"images": kept} if kept else {}
+        if tool_id in self._runs:  # the block keeps the live records, so a run that ends later is saved as ended
+            result.meta = {**result.meta, "runs": list(self._runs[tool_id].values())}
         self._blocks.append({"type": "tool_result", "tool_use_id": tool_id, "output": result.output,
                              "is_error": result.is_error, "origin": origin, "meta": result.meta, **pictures, **extra})
-        self._emit("tool.result", id=tool_id, output=result.output, is_error=result.is_error, meta=result.meta, **pictures)
+        # A copy: a replay of this event must not hold what happens to a run later.
+        self._emit("tool.result", id=tool_id, output=result.output, is_error=result.is_error,
+                   meta=copy.deepcopy(result.meta), **pictures)
+
+    def _keep_run(self, event: Any) -> None:
+        """A sub-agent run that a provider reports: show it, and keep it to save with its tool call."""
+        data = dict(event.data)
+        records = self._runs.setdefault(data["id"], {})
+        record = records.setdefault(data["run"], {"run": data["run"], "label": "", "status": "running",
+                                                  "report": "", "steps": []})
+        if event.type == "run.start":
+            record["label"] = data["label"]
+        elif event.type == "run.step":
+            record["steps"].append({"id": data["step"], "name": data["name"], "summary": data["summary"],
+                                    "status": "running", "output": ""})
+        elif event.type == "run.step.result":
+            data["output"] = clip(data["output"], RUN_OUTPUT_LIMIT)
+            for step in record["steps"]:
+                if step["id"] == data["step"]:
+                    step.update(status="error" if data["is_error"] else "ok", output=data["output"])
+        elif event.type == "run.end":
+            data["report"] = clip(data["report"], RUN_OUTPUT_LIMIT * 2)
+            record.update(status=data["status"], report=data["report"])
+        self._dirty = True
+        self._emit(event.type, **data)
+        if event.type == "run.step.result" and data["step"] in self._asked:
+            # The approval made a card of its own for this call. It gets the result too, or it would not end.
+            self._emit("tool.result", id=data["step"], output=data["output"], is_error=data["is_error"], meta={})
+
+    def _settle_runs(self) -> None:
+        """Runs a provider left open when the turn ended did not finish."""
+        for tool_id, records in self._runs.items():
+            for record in records.values():
+                if record["status"] != "running":
+                    continue
+                for step in [s for s in record["steps"] if s["status"] == "running"]:
+                    self._keep_run(ev.run_step_result(tool_id, record["run"], step["id"], step["output"], True))
+                self._keep_run(ev.run_end(tool_id, record["run"], "error", record["report"]))
 
     def _load_meter(self) -> None:
         """How this step's provider bills. A fallback route to another provider gets its own."""
@@ -1350,6 +1395,7 @@ class Turn:
             return True
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._approvals[call.id] = future
+        self._asked.add(call.id)
         self._emit("approval.request", id=call.id, name=call.name, input=call.input, risk=call.risk, always=key)
         self._waiting_changed()
         try:
@@ -1534,7 +1580,7 @@ class Turn:
                 if not calls:
                     break
                 for item in calls:
-                    step = {"id": item["id"], "name": item["name"], "summary": _one_line(item.get("input") or {}),
+                    step = {"id": item["id"], "name": item["name"], "summary": one_line(item.get("input") or {}),
                             "status": "running", "output": ""}
                     if record is not None:
                         record["steps"].append(step)
@@ -1556,7 +1602,7 @@ class Turn:
         if problem or tool is None:
             return ToolResult(problem or "Unknown tool.", True)
         if context.emit:
-            context.emit(f"● {item['name']} {_one_line(item['input'])}\n")
+            context.emit(f"● {item['name']} {one_line(item['input'])}\n")
         risk = tool.risk_of(item["input"], context)
         if risk != "safe" and not await self._approve(Approval(item["id"], item["name"], item["input"], risk)):
             return ToolResult("The user declined this tool call.", True)
@@ -1625,13 +1671,6 @@ class Turn:
             self.agent.on_session_change(self.services.store.session(self.session_id))
 
 
-def _one_line(arguments: dict[str, Any]) -> str:
-    for key in ("command", "path", "pattern", "query", "url", "name"):
-        if isinstance(arguments.get(key), str):
-            return " ".join(arguments[key].split())[:120]
-    return ""
-
-
 def _report_meta(report: dict[str, Any]) -> dict[str, Any]:
     """What a stored report message keeps about each report: enough to link to the session."""
     return {key: report.get(key) for key in ("child_id", "title", "status")}
@@ -1647,7 +1686,7 @@ _ACTIVITY = {"read_file": "Reading", "Read": "Reading", "write_file": "Writing",
 def activity(name: str, arguments: dict[str, Any]) -> str:
     """One line that says what a tool call does, for a session's card: "Reading jarvis/tui/app.py"."""
     verb = _ACTIVITY.get(name)
-    detail = _one_line(arguments if isinstance(arguments, dict) else {})
+    detail = one_line(arguments if isinstance(arguments, dict) else {})
     if len(detail) > 80:
         detail = detail[:79].rstrip() + "…"
     if verb is None:
