@@ -201,7 +201,7 @@ class CodexProvider(Provider):
         return {"windows": _limit_windows(snapshot), "plan": snapshot.get("planType")}
 
     async def stream(self, request: Request) -> AsyncIterator[Event]:
-        server = await self._server(request.cwd or None, flag(self.config.get("lean")))
+        server = await self._server(request.cwd or None, request.plain or flag(self.config.get("lean")))
         thread_id: str | None = None
         turn_id: str | None = None
         done = False
@@ -211,6 +211,8 @@ class CodexProvider(Provider):
             bypass = request.permission_mode == "bypass"
             sandbox = "danger-full-access" if bypass else "workspace-write"
             policy = "never" if bypass else "on-request"
+            if request.plain:
+                sandbox, policy = "read-only", "never"
             common = {"model": request.model, "cwd": request.cwd or None, "sandbox": sandbox,
                       "approvalPolicy": policy, "developerInstructions": request.system or None}
             previous = request.state.get("thread_id")

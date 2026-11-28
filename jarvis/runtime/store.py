@@ -161,6 +161,13 @@ class Store:
             self._db.execute(f"UPDATE sessions SET {', '.join(columns)} WHERE id = ?", (*values, session_id))
             self._db.commit()
 
+    def set_made_title(self, session_id: str, title: str, state: dict[str, Any]) -> None:
+        """Save a title Jarvis made. This is not a use of the chat, so its place in the list stays."""
+        with self._lock:
+            self._db.execute("UPDATE sessions SET title = ?, state = ? WHERE id = ?",
+                             (title, json.dumps(state), session_id))
+            self._db.commit()
+
     def mark_session(self, session_id: str, **marks: Any) -> None:
         """Pin, mark as unread, archive or file a chat. This is not a use of the chat, so its place in the list stays."""
         for key in marks:

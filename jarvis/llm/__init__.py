@@ -220,12 +220,13 @@ class Registry:
 
 
 async def complete(provider: Provider, model: str, prompt: str, system: str = "",
-                   images: list[dict[str, Any]] | None = None, max_tokens: int | None = None) -> str:
+                   images: list[dict[str, Any]] | None = None, max_tokens: int | None = None,
+                   plain: bool = False) -> str:
     """One answer with no tools, for titles, summaries and image descriptions."""
     content: list[dict[str, Any]] = list(images or [])
     content.append({"type": "text", "text": prompt})
     request = Request(model=model, messages=[{"role": "user", "content": content}], system=system,
-                      max_tokens=max_tokens)
+                      max_tokens=max_tokens, plain=plain)
     parts: list[str] = []
     final: str | None = None
     async for event in provider.stream(request):

@@ -29,6 +29,7 @@ from .checkpoints import TRACKED
 from .hooks import Hooks
 from .prompts import system_prompt
 from .services import Services
+from .titles import Titles
 from .tools import Tool, ToolContext, ToolResult, clip, resolve, schema, validate
 
 log = logging.getLogger("jarvis.agent")
@@ -272,6 +273,7 @@ class Agent:
         self.grants: dict[str, set[str]] = {}  # session id -> keys allowed for the rest of the session
         self.reads: dict[str, dict[str, Any]] = {}  # session id -> files read in it, for the read-before-change rule
         self.on_session_change = None  # callback(session dict), set by a UI
+        self.titles = Titles(self)
         self.inbox: dict[str, list[tuple[list[Block], dict[str, Any] | None]]] = {}  # session id -> reports that wait for its turn
         self.gathering: dict[str, asyncio.TimerHandle] = {}  # session id -> the timer that hands it its reports
         self._limits_path = services.root / "usage.json"
@@ -571,6 +573,7 @@ class Agent:
         summary = await complete(provider, model, f"{_SUMMARISE}\n\n<conversation>\n{body}\n</conversation>")
         if not summary:
             return "The model returned no summary. Nothing changed."
+        session = store.session(session_id) or session  # it can change while the model writes the summary
         state = dict(session["state"])
         state["compact"] = {"upto": cut - 1, "summary": summary}
         for key in [k for k in state if k.startswith("provider:")]:
@@ -825,7 +828,7 @@ class Turn:
             for report in reports:
                 self._emit("child_report", **report)
             if first:
-                self._set_title(self.overrides.get("title") or _title_from(self.content))
+                self._name_chat(session)
             if self._parent:
                 self.agent.changed(self.session_id)  # a started session shows "running" again in the chat list
 
@@ -978,6 +981,7 @@ class Turn:
             first, _, rest = verdict.strip().partition("\n")
             reason = " ".join(rest.split()) or "no reason given"
             if first.strip().upper().startswith("MET"):
+                session = self.services.store.session(self.session_id) or session  # it can change during the check
                 self.services.store.update_session(self.session_id, state={**session["state"], "goal": None})
                 self._emit("goal", goal=None, met=True, reason=reason)
                 self._emit("notice", level="info", text=f"Goal met: {reason}")
@@ -1667,6 +1671,16 @@ class Turn:
             self._emit("notice", level="warning", text=f"Could not compact: {exc.message}")
         finally:
             self._reviewing = False
+
+    def _name_chat(self, session: dict[str, Any]) -> None:
+        """On a chat's first turn: the first message, cut short, is its title until the model makes one."""
+        state = (self.services.store.session(self.session_id) or session)["state"]
+        if state.get("titled"):  # named already, for example when a rewind removed the first message
+            return
+        given = self.overrides.get("title")
+        self._set_title(given or _title_from(self.content))
+        if not (given or self.overrides.get("origin") or state.get("parent") or state.get("side_of")):
+            self.agent.titles.start(self, self.content)
 
     def _set_title(self, title: str) -> None:
         self.services.store.update_session(self.session_id, title=title)

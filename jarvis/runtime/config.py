@@ -27,6 +27,7 @@ _CHAT_DEFAULTS: dict[str, Any] = {
     "vision": None,
     "max_steps": 60,
     "compact_at": 0.8,
+    "auto_title": True,  # the model names a new chat in the background, once
 }
 
 
