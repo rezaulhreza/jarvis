@@ -1,6 +1,6 @@
 # PyInstaller spec for the Jarvis desktop app.
 #
-#   pip install -e ".[anthropic,connectors,desktop,pdf,search,voice]" pyinstaller pillow
+#   pip install -e ".[all]" pyinstaller pillow
 #   (cd web && npm ci && npm run build)
 #   pyinstaller packaging/jarvis.spec --noconfirm
 #
