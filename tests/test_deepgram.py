@@ -211,3 +211,10 @@ def test_deepgram_is_never_offered_for_chat(services, monkeypatch):
     status = asyncio.run(provider.status())
     assert not status.ready and "speech only" in status.detail.lower() and "voice.stt" in status.hint
     assert asyncio.run(provider.list_models()) == []
+
+
+def test_a_deepgram_transcript_gets_the_word_clean_up(services, api):
+    api.reply = lambda request: httpx.Response(200, json={"results": {"channels": [{"alternatives": [
+        {"transcript": "um the deploy uses open code"}]}]}})
+    registry = use(services, stt="deepgram/nova-3", replace={"open code": "OpenCode"})
+    assert hear(registry) == "the deploy uses OpenCode"

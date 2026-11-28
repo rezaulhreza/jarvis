@@ -218,3 +218,9 @@ def test_elevenlabs_cannot_make_images(eleven, services):
     services.settings.set_section("media", {"image": "elevenlabs/anything"})
     with pytest.raises(media.MediaError, match="cannot be used for image"):
         asyncio.run(media.generate_image(registry, "a cat"))
+
+
+def test_an_elevenlabs_transcript_gets_the_word_clean_up(eleven, services):
+    registry, _ = eleven(lambda request: httpx.Response(200, json={"text": "uh ask jarvis to deploy the the app"}))
+    services.settings.set_section("voice", {"stt": "elevenlabs/scribe_v2", "replace": {"jarvis": "Jarvis"}})
+    assert _transcribe(registry) == "ask Jarvis to deploy the app"
