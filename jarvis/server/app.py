@@ -286,7 +286,20 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         found = services.store.session(session_id)
         if found is None:
             raise HTTPException(404, "No such chat.")
-        return {"session": _public_session(found, agent, services), "messages": _named(services, services.store.messages(session_id))}
+        messages = services.store.messages(session_id)
+        # A side chat starts as a copy of its chat. The model gets the copy; the pane shows only the side chat's own messages.
+        after = found["state"].get("fork_after") or 0
+        return {"session": _public_session(found, agent, services),
+                "messages": _named(services, [m for m in messages if m["id"] > after])}
+
+    @app.post("/api/sessions/{session_id}/seen")
+    async def seen(session_id: str):
+        """The user looked at the chat: its news is read, and a mark as unread goes. Every UI shows the change."""
+        if services.store.session(session_id) is None:
+            raise HTTPException(404, "No such chat.")
+        services.store.mark_seen(session_id)
+        agent.changed(session_id)
+        return _public_session(services.store.session(session_id), agent, services)
 
     @app.get("/api/sessions/{session_id}/file")
     async def session_file(session_id: str, path: str, request: Request):
@@ -1045,7 +1058,7 @@ def _public_session(session: dict[str, Any] | None, agent: Agent | None = None,
                if services else {}),
             "created_at": session.get("created_at"), "updated_at": session.get("updated_at"),
             "context": state.get("context"), "compacted": bool(state.get("compact")), "todos": state.get("todos") or [],
-            "goal": state.get("goal"), "side_of": state.get("side_of"), "side": state.get("side"),
+            "goal": state.get("goal"), "side_of": state.get("side_of"), "side": _side(state, services),
             # A session another chat started: that chat's id and the session's state; on a chat, the ones it started.
             "parent": state.get("parent"), "children": state.get("children") or [],
             "run": agent.run_state(session) if agent and session.get("id") else state.get("run"),
@@ -1055,7 +1068,23 @@ def _public_session(session: dict[str, Any] | None, agent: Agent | None = None,
             "pinned": bool(session.get("pinned")), "unread": bool(session.get("unread")),
             "archived": bool(session.get("archived")), "section_id": session.get("section_id"),
             "pull_requests": session.get("pull_requests") or [],
-            "busy": bool(agent and session.get("id") and agent.active(session["id"]))}
+            "busy": bool(agent and session.get("id") and agent.active(session["id"])),
+            # The turn waits for the user: an approval or a question.
+            "waiting": bool(agent and session.get("id") and (turn := agent.active(session["id"])) and turn.waiting),
+            # When the latest turn ended and how, and when the user last opened the chat (the state dots).
+            "finished_at": session.get("finished_at") or 0, "ended": session.get("ended"),
+            "seen_at": session.get("seen_at") or 0}
+
+
+def _side(state: dict[str, Any], services: Services | None) -> str | None:
+    """The chat's side chat, once it has a message of its own. A side chat that is only the copy is not shown."""
+    side = state.get("side")
+    if not side or services is None:
+        return side
+    found = services.store.session(side)
+    if found is None or not services.store.count_messages(side, found["state"].get("fork_after") or 0):
+        return None
+    return side
 
 
 def _named(services: Services, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

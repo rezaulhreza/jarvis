@@ -40,6 +40,11 @@ _ADDED_COLUMNS = {
     "archived": "INTEGER NOT NULL DEFAULT 0",
     "section_id": "TEXT",
     "pull_requests": "TEXT NOT NULL DEFAULT '[]'",
+    # When the latest turn ended and how ("end", "error" or "cancelled"), and when the user last looked at the chat.
+    # A chat whose turn ended after it was last seen has news. Kept here, so every UI shows the same.
+    "finished_at": "REAL NOT NULL DEFAULT 0",
+    "ended": "TEXT",
+    "seen_at": "REAL NOT NULL DEFAULT 0",
 }
 _MARKS = ("pinned", "unread", "archived", "section_id")
 
@@ -171,6 +176,31 @@ class Store:
             self._db.execute(f"UPDATE sessions SET {', '.join(f'{key} = ?' for key in marks)} WHERE id = ?",
                              (*values, session_id))
             self._db.commit()
+
+    def turn_finished(self, session_id: str, reason: str) -> None:
+        """Record that a turn of the chat ended. Like a mark, this does not move the chat in the list."""
+        with self._lock:
+            self._db.execute("UPDATE sessions SET finished_at = ?, ended = ? WHERE id = ?", (time.time(), reason, session_id))
+            self._db.commit()
+
+    def mark_seen(self, session_id: str) -> None:
+        """The user opened the chat: what it did so far is seen, and it is no longer marked as unread."""
+        with self._lock:
+            self._db.execute("UPDATE sessions SET seen_at = ?, unread = 0 WHERE id = ?", (time.time(), session_id))
+            self._db.commit()
+
+    def last_message_id(self, session_id: str) -> int:
+        """The id of the chat's newest message, rewound ones too. 0 for a chat without messages."""
+        with self._lock:
+            row = self._db.execute("SELECT MAX(id) AS last FROM messages WHERE session_id = ?", (session_id,)).fetchone()
+        return int(row["last"] or 0)
+
+    def count_messages(self, session_id: str, after: int = 0) -> int:
+        """How many messages the chat has after the message ``after``, rewound ones left out."""
+        with self._lock:
+            row = self._db.execute(f"SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND id > ? AND {_KEPT}",
+                                   (session_id, after)).fetchone()
+        return int(row["n"])
 
     def fork_session(self, session_id: str, title: str | None = None) -> dict[str, Any] | None:
         """A new chat that starts as a copy of this one. It stays in the same section."""

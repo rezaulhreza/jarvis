@@ -77,6 +77,10 @@ export interface Session {
   archived?: boolean
   section_id?: string | null // the user's own section of the chat list
   pull_requests?: string[] // links found in the chat's messages and tool output
+  waiting?: boolean // its turn waits for the user: an approval or a question
+  finished_at?: number // when its latest turn ended; 0 before the first one
+  ended?: 'end' | 'error' | 'cancelled' | null // how that turn ended
+  seen_at?: number // when the user last opened it; a turn that ended after this is news
 }
 
 /** A section the user made in the chat list. */

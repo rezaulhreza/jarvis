@@ -402,8 +402,11 @@ class Agent:
         session = store.session(turn.session_id)
         if session is None:
             return
+        store.turn_finished(turn.session_id, reason)  # the chat list shows news the user has not seen yet
         parent_id = session["state"].get("parent")
-        if parent_id:
+        if not parent_id:
+            self.changed(turn.session_id)
+        else:
             run = {"end": "done", "cancelled": "stopped"}.get(reason, "error")
             store.update_session(turn.session_id, state={**session["state"], "run": run})
             self.changed(turn.session_id)
@@ -496,7 +499,8 @@ class Agent:
         """The side chat of a chat: a copy for a side question. A chat has at most one, so asking again opens it again.
 
         A side chat is marked with ``side_of`` and is left out of the chat list. From a side chat, this returns
-        the same side chat.
+        the same side chat. ``fork_after`` is the last copied message: the model gets the whole copy, the UIs show
+        only the side chat's own messages after it.
         """
         store = self.services.store
         source = store.session(session_id)
@@ -510,7 +514,8 @@ class Agent:
         copy = store.fork_session(session_id)
         if copy is None:
             return None
-        store.update_session(copy["id"], state={**copy["state"], "side_of": session_id})
+        store.update_session(copy["id"], state={**copy["state"], "side_of": session_id,
+                                                "fork_after": store.last_message_id(copy["id"])})
         store.update_session(session_id, state={**source["state"], "side": copy["id"]})
         return store.session(copy["id"])
 
@@ -1487,9 +1492,8 @@ class Turn:
             "safe", run, hosted=True)
 
     def _waiting_changed(self) -> None:
-        """A started session shows "waiting" in the chat list while it needs the user."""
-        if self._parent:
-            self.agent.changed(self.session_id)
+        """A chat shows "waiting" in the chat list while it needs the user."""
+        self.agent.changed(self.session_id)
 
     def _todo_tool(self) -> Tool:
         marks = {"pending": "[ ]", "in_progress": "[~]", "done": "[x]"}
