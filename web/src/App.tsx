@@ -151,7 +151,8 @@ export default function App() {
       }
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return
       const key = event.key.toLowerCase()
-      if (event.shiftKey && key === 'o') { event.preventDefault(); actions.startChatIn(null) }
+      // New chat: Cmd/Ctrl+N in the desktop app (a browser keeps that key for a new window), Shift+Cmd/Ctrl+O anywhere.
+      if ((event.shiftKey && key === 'o') || (!event.shiftKey && key === 'n')) { event.preventDefault(); actions.startChatIn(null) }
       else if (event.shiftKey && key === 'b') { event.preventDefault(); actions.toggleTool('browser') }
       else if (event.shiftKey && key === 'f') { event.preventDefault(); actions.toggleTool('files') }
       else if (!event.shiftKey && key === 'j') { event.preventDefault(); actions.toggleTool('terminal') }
