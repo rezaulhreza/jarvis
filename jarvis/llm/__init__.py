@@ -9,8 +9,11 @@ from typing import Any
 from ..runtime.config import Settings
 from .base import Provider
 from .catalog import BY_ID, PREFERENCE, SPECS, Spec, acp_spec, custom_spec, flag
+from .names import display_name
 from .pricing import Meter
 from .types import Event, ModelInfo, ProviderError, Request, Status
+
+_MODELS_SECONDS = 60  # a model list starts a process or calls a server, so it is kept for a short time
 
 __all__ = ["Registry", "Provider", "ProviderError", "Request", "Event", "ModelInfo", "Status", "complete"]
 
@@ -63,6 +66,10 @@ class Registry:
         self.settings = settings
         self._cache: dict[str, tuple[dict[str, Any], Provider]] = {}
         self._overview: tuple[float, Any, list[dict[str, Any]]] | None = None
+        self._models: dict[str, tuple[float, str, list[ModelInfo]]] = {}
+        self._names: dict[tuple[str, str], str] = {}  # (provider, model) -> the name the provider gave
+        self._asked: set[tuple[str, str]] = set()  # routes whose list was read for a name
+        self._listing: set[asyncio.Task] = set()  # lists still read in the background
 
     def specs(self) -> list[Spec]:
         specs = list(SPECS)
@@ -90,6 +97,53 @@ class Registry:
         provider = _build(spec, config)
         self._cache[provider_id] = (config, provider)
         return provider
+
+    async def models(self, provider_id: str) -> list[ModelInfo]:
+        """The models of a provider. Kept for a short time, and read again when its settings change."""
+        provider = self.get(provider_id)
+        fingerprint = repr(self.settings.provider(provider_id))
+        hit = self._models.get(provider_id)
+        if hit and hit[1] == fingerprint and time.monotonic() - hit[0] < _MODELS_SECONDS:
+            return hit[2]
+        found = await provider.list_models()
+        self._models[provider_id] = (time.monotonic(), fingerprint, found)
+        for item in found:
+            if item.id != "default":
+                self._names[(provider_id, item.id)] = item.name
+            elif item.current:
+                self._names[(provider_id, item.id)] = item.current
+        return found
+
+    def known_name(self, provider_id: str | None, model: str | None) -> str:
+        """The name of a model, from what is known now. It starts no process and calls no server."""
+        if not model:
+            return ""
+        found = self._names.get((provider_id or "", model))
+        if found:
+            return found
+        if model == "default":
+            spec = self.spec(provider_id or "")
+            if spec and spec.kind == "agent":
+                return spec.label
+        return display_name(model)
+
+    async def model_name(self, provider_id: str | None, model: str | None, timeout: float = 3.0) -> str:
+        """Like ``known_name``, but reads the provider's list first when the name is not known yet.
+        It does so once for a route, so a name that stays unknown delays no later call.
+        A slow list goes on in the background, so a later call has the name."""
+        route = (provider_id or "", model or "")
+        if provider_id and model and route not in self._names and route not in self._asked and self.spec(provider_id):
+            self._asked.add(route)
+            task = asyncio.ensure_future(self.models(provider_id))
+            self._listing.add(task)
+            task.add_done_callback(self._listed)
+            await asyncio.wait({task}, timeout=timeout)
+        return self.known_name(provider_id, model)
+
+    def _listed(self, task: asyncio.Task) -> None:
+        self._listing.discard(task)
+        if not task.cancelled():
+            task.exception()  # a failed list only means the name stays the one made from the id
 
     def split_route(self, route: str | None) -> tuple[str, str | None] | None:
         """``provider/model`` or ``provider``. Model ids can hold slashes, so only the first one splits."""
@@ -154,6 +208,9 @@ class Registry:
         return Meter(self.get(provider_id).spec.kind)
 
     async def aclose(self) -> None:
+        for task in list(self._listing):
+            task.cancel()  # cancelling stops the processes the list started
+        await asyncio.gather(*self._listing, return_exceptions=True)
         for _, provider in self._cache.values():
             try:
                 await provider.aclose()

@@ -13,14 +13,17 @@ import asyncio
 import json
 import os
 import re
+import tempfile
 from collections import deque
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
 
 from ..runtime.tools import find_program, own_group, stop_process
 from . import types as ev
 from .base import Provider
 from .convert import images, picture, transcript, user_text
+from .names import model_name
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 PROTOCOL_VERSION = 1
@@ -33,6 +36,8 @@ _RISK = {"read": "safe", "search": "safe", "think": "safe", "fetch": "safe",
          "edit": "edit", "move": "edit", "delete": "exec", "execute": "exec"}
 _STOP = {"end_turn": "end", "max_tokens": "max_tokens", "refusal": "refusal"}
 _PLAN_MARKS = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}
+_LIST_SECONDS = 20
+_MODEL_LINE = re.compile(r"[\w.-]+/[\w./:@\[\]-]+")  # upstream/model; other lines of a list command are logs
 _ERROR_WORDS = re.compile(r"error|unknown|invalid|not found|failed|denied|exception", re.IGNORECASE)
 # A desktop app does not get the shell's PATH, so the usual install folders are checked too.
 _FOLDERS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.opencode/bin")
@@ -149,6 +154,93 @@ class _Agent:
                 self._stderr_task.cancel()
 
 
+async def _session_models(command: list[str]) -> tuple[list[ModelInfo], str]:
+    """Open a session only to read its models, then delete it when the agent can. No prompt is sent."""
+    with tempfile.TemporaryDirectory(prefix="jarvis-acp-", ignore_cleanup_errors=True) as folder:
+        agent = _Agent(command, folder)
+        await agent.start()
+        try:
+            init = await agent.call("initialize", _initialize_params())
+            agent.started = True
+            result = await agent.call("session/new", {"cwd": folder, "mcpServers": []})
+            offered = _models_of(result)
+            sessions = (init.get("agentCapabilities") or {}).get("sessionCapabilities") or {}
+            if "delete" in sessions and result.get("sessionId"):
+                try:
+                    await asyncio.wait_for(agent.call("session/delete", {"sessionId": result["sessionId"]}), 5)
+                except (ProviderError, asyncio.TimeoutError):
+                    pass  # the list is read; an empty session left behind does no harm
+            return offered.models, offered.current
+        finally:
+            await agent.close()
+
+
+async def _listed_models(command: tuple[str, ...]) -> list[ModelInfo]:
+    """The models from the agent's own list command: one ``upstream/model`` id on each line."""
+    executable = find_program(command[0], _FOLDERS) or command[0]
+    try:
+        process = await asyncio.create_subprocess_exec(
+            executable, *command[1:], stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, **own_group())
+    except (OSError, NotImplementedError):
+        return []
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), _LIST_SECONDS)
+    except asyncio.TimeoutError:
+        return []
+    finally:  # after an answer, an error, a timeout or a cancel
+        await stop_process(process, grace=0)
+    if process.returncode:
+        return []
+    return [ModelInfo(line.strip()) for line in output.decode(errors="replace").splitlines()
+            if _MODEL_LINE.fullmatch(line.strip())]
+
+
+@dataclass(slots=True)
+class _Models:
+    """The models of a session. ``option`` is the config option that sets one; without it,
+    ``settable`` means the older ``session/set_model``."""
+
+    models: list[ModelInfo]
+    current: str = ""
+    option: str = ""
+    settable: bool = False
+
+    def name(self, model_id: str) -> str:
+        """The agent's own name for a model, or an empty string."""
+        return next((item.label for item in self.models if item.id == model_id), "")
+
+
+def _models_of(result: Any) -> _Models:
+    """The models in a session answer: the ``model`` config option, else the older ``models`` field."""
+    result = result if isinstance(result, dict) else {}
+    for option in result.get("configOptions") or []:
+        if not isinstance(option, dict) or "model" not in (option.get("category"), option.get("id")):
+            continue
+        rows = []
+        for entry in option.get("options") or []:
+            if isinstance(entry, dict):  # an entry is a choice or a group of choices
+                rows += entry.get("options") or [] if "group" in entry else [entry]
+        models = [ModelInfo(str(row["value"]), str(row.get("name") or "")) for row in rows
+                  if isinstance(row, dict) and row.get("value")]
+        return _Models(models, str(option.get("currentValue") or ""), str(option.get("id") or ""), bool(models))
+    older = result.get("models")
+    if not isinstance(older, dict):
+        return _Models([])
+    models = [ModelInfo(str(row["modelId"]), str(row.get("name") or ""))
+              for row in older.get("availableModels") or [] if isinstance(row, dict) and row.get("modelId")]
+    return _Models(models, str(older.get("currentModelId") or ""), settable=bool(models))
+
+
+def _initialize_params() -> dict[str, Any]:
+    return {
+        "protocolVersion": PROTOCOL_VERSION,
+        # Jarvis offers no file or terminal methods: the agent uses its own.
+        "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+        "clientInfo": {"name": "jarvis", "title": "Jarvis", "version": _VERSION},
+    }
+
+
 class AcpProvider(Provider):
     runs_tools = True
 
@@ -165,8 +257,32 @@ class AcpProvider(Provider):
         return Status(True, "Installed")
 
     async def list_models(self) -> list[ModelInfo]:
-        # The agent picks its model from its own settings. ACP version 1 has no stable way to set one.
-        return [ModelInfo("default", "The agent's own choice", default=True)]
+        """The agent's own choice, then the models it offers. An agent that is not installed, needs a
+        sign-in or reports no models still gets the first entry."""
+        found, current = await self._offered()
+        names = {item.id: item.name for item in found}
+        chosen = names.get(current) or (model_name(current) if current else "")
+        label = f"The agent's own choice ({chosen})" if chosen else "The agent's own choice"
+        return [ModelInfo("default", label, default=True, current=chosen)] + [m for m in found if m.id != "default"]
+
+    async def default_model(self) -> str | None:
+        return str(self.config.get("model") or "default")  # no list is needed, so no agent starts
+
+    async def _offered(self) -> tuple[list[ModelInfo], str]:
+        command = self.command
+        if not command or find_program(command[0], _FOLDERS) is None:
+            return [], ""
+        found: list[ModelInfo] = []
+        current = ""
+        try:
+            found, current = await asyncio.wait_for(_session_models(command), _LIST_SECONDS)
+        except (ProviderError, asyncio.TimeoutError):
+            pass
+        listing = self.spec.models_command
+        # Only for the preset's own program: a user's acp command may be another agent.
+        if not found and listing and self.spec.command and command[0] == self.spec.command[0]:
+            found = await _listed_models(listing)
+        return found, current
 
     async def stream(self, request: Request) -> AsyncIterator[Event]:
         command = self.command
@@ -196,26 +312,27 @@ class _Turn:
         self.tools: dict[str, dict[str, Any]] = {}  # toolCallId -> {"name", "kind", "text", "done"}
         self.plan = ""
         self.usage: dict[str, Any] | None = None
+        self.models = _Models([])
+        self.reported = ""  # the model id sent to Jarvis last
 
     async def run(self) -> AsyncIterator[Event]:
         request = self.request
         cwd = os.path.abspath(request.cwd or os.getcwd())
-        init = await self.agent.call("initialize", {
-            "protocolVersion": PROTOCOL_VERSION,
-            # Jarvis offers no file or terminal methods: the agent uses its own.
-            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
-            "clientInfo": {"name": "jarvis", "title": "Jarvis", "version": _VERSION},
-        })
+        init = await self.agent.call("initialize", _initialize_params())
         self.agent.started = True
         capabilities = init.get("agentCapabilities") or {}
         previous = request.state.get("session_id")
         seen = int(request.state.get("seen", 0)) if previous else 0
+        picked = "" if request.model == "default" else request.model
+        if previous and picked != request.state.get("model", ""):
+            previous, seen = None, 0  # the old session keeps its model, and the agent's own choice cannot be set back
         if previous and capabilities.get("loadSession"):
             try:
                 # The agent replays the chat as updates before it answers. Jarvis has it already.
-                await self.agent.call("session/load", {"sessionId": previous, "cwd": cwd, "mcpServers": []},
-                                      self._ignore)
+                loaded = await self.agent.call(
+                    "session/load", {"sessionId": previous, "cwd": cwd, "mcpServers": []}, self._ignore)
                 self.session_id = previous
+                self.models = _models_of(loaded)
             except ProviderError as exc:
                 if exc.kind == "signed_out":
                     _auth_hint(exc, init)
@@ -223,7 +340,8 @@ class _Turn:
                 seen = 0  # the session is gone: start again and send the history as text
         elif previous:
             seen = 0
-        if self.session_id is None:
+        created = self.session_id is None
+        if created:
             try:
                 result = await self.agent.call("session/new", {"cwd": cwd, "mcpServers": []}, self._ignore)
             except ProviderError as exc:
@@ -233,7 +351,17 @@ class _Turn:
             self.session_id = str(result.get("sessionId") or "")
             if not self.session_id:
                 raise ProviderError("bad_output", "The agent did not start a session.")
-        yield ev.state({"session_id": self.session_id, "seen": len(request.messages)})
+            self.models = _models_of(result)
+        applied = picked
+        if picked and created:  # a loaded session has its model already
+            warning = await self._pick(picked)
+            if warning:
+                applied = ""
+                yield ev.notice(warning, "warning")
+        kept = {"model": applied} if applied or request.state.get("model") else {}
+        yield ev.state({"session_id": self.session_id, "seen": len(request.messages), **kept})
+        for event in self._report():
+            yield event
 
         prompt = _prompt(request, seen, bool((capabilities.get("promptCapabilities") or {}).get("image")))
         self.prompt_id = await self.agent.request("session/prompt", {"sessionId": self.session_id, "prompt": prompt})
@@ -254,7 +382,7 @@ class _Turn:
                 if self.usage:
                     size = self.usage.get("size")
                     yield ev.usage(int(self.usage["used"]), context_window=size if isinstance(size, int) else None)
-                yield ev.state({"session_id": self.session_id, "seen": len(request.messages) + 1})
+                yield ev.state({"session_id": self.session_id, "seen": len(request.messages) + 1, **kept})
                 reason = str((message.get("result") or {}).get("stopReason") or "end_turn")
                 if reason == "max_turn_requests":
                     yield ev.notice("The agent reached its step limit for one turn. Send 'continue'.", "warning")
@@ -275,6 +403,36 @@ class _Turn:
             if message.get("method") == "session/update":
                 for event in self._update((message.get("params") or {}).get("update") or {}):
                     yield event
+
+    # --- the model -----------------------------------------------------------
+
+    async def _pick(self, model_id: str) -> str:
+        """Set the session's model. Returns a warning when the agent keeps its own choice instead."""
+        offered = self.models
+        if not offered.settable or all(item.id != model_id for item in offered.models):
+            return f"The agent does not offer the model {model_id}. It uses its own choice."
+        try:
+            if offered.option:
+                result = await self.agent.call("session/set_config_option", {
+                    "sessionId": self.session_id, "configId": offered.option, "value": model_id}, self._ignore)
+            else:
+                result = await self.agent.call(
+                    "session/set_model", {"sessionId": self.session_id, "modelId": model_id}, self._ignore)
+        except ProviderError as exc:
+            return f"{exc.message} The agent uses its own choice, not {model_id}."
+        answered = _models_of(result)
+        if answered.models:
+            self.models = answered
+        else:
+            offered.current = model_id
+        return ""
+
+    def _report(self) -> list[Event]:
+        current = self.models.current
+        if not current or current == self.reported:
+            return []
+        self.reported = current
+        return [ev.model(current, self.models.name(current))]
 
     async def _ignore(self, message: dict[str, Any]) -> None:
         """Messages during setup: replayed history is dropped, requests are refused."""
@@ -302,7 +460,12 @@ class _Turn:
             if isinstance(update.get("used"), int):
                 self.usage = update
             return []
-        # user_message_chunk, available_commands_update, current_mode_update, config_option_update,
+        if kind == "config_option_update":  # the agent may change its model during a turn
+            changed = _models_of(update)
+            if changed.current:
+                self.models = changed
+            return self._report()
+        # user_message_chunk, available_commands_update, current_mode_update,
         # session_info_update, and kinds added later: nothing to show.
         return []
 

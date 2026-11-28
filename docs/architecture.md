@@ -88,7 +88,7 @@ A `ToolResult` can carry `images`, as base64 data with a media type. Screenshots
 
 The Claude subscription (`jarvis/llm/claude_code.py`, through the Claude Agent SDK), ChatGPT (`jarvis/llm/codex.py`, through `codex app-server`) and ACP agents run their own tools. For these, one `stream()` call is a whole turn. Their tool calls arrive as events with `origin: provider`, and their permission requests go through the same `decide()`.
 
-`jarvis/llm/acp.py` connects any agent that speaks the Agent Client Protocol. It starts the agent as a child process and talks JSON-RPC over its stdin and stdout. The agent keeps its own sign-in, model and tools. When the agent can load sessions, a chat continues the agent's own session.
+`jarvis/llm/acp.py` connects any agent that speaks the Agent Client Protocol. It starts the agent as a child process and talks JSON-RPC over its stdin and stdout. The agent keeps its own sign-in and tools. Jarvis reads the models from the session and sets the one the user picked. When the agent can load sessions, a chat continues the agent's own session.
 
 Messages are stored in a neutral form, and each provider converts them to its own wire format with the help of `jarvis/llm/convert.py`. Blocks from the Anthropic API keep their original form and go back unchanged, so signed thinking stays valid.
 

@@ -20,6 +20,7 @@ from . import types as ev
 from .base import Provider
 from .catalog import flag
 from .convert import images, picture, transcript, user_text
+from .names import model_name
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 _TOOLS = ["Read", "Glob", "Grep", "Bash", "Edit", "Write", "WebSearch", "WebFetch", "Agent"]
@@ -31,7 +32,7 @@ _RISK = {"Read": "safe", "Glob": "safe", "Grep": "safe", "WebSearch": "safe", "W
 # Jarvis asks its questions with its own ask_user tool, which every UI shows. Claude Code's own
 # question tool needs answers put into the permission reply, which Jarvis does not do.
 _FULL_DISALLOWED = ["AskUserQuestion"]
-_MODELS = (("opus", "Claude Opus"), ("fable", "Claude Fable"), ("sonnet", "Claude Sonnet"), ("haiku", "Claude Haiku"))
+_ALIASES = ("opus", "fable", "sonnet", "haiku")  # Claude Code takes these for the newest model of each family
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 # A key in the environment would make Claude Code bill the API instead of the subscription.
 _SCRUB = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
@@ -109,9 +110,39 @@ class ClaudeCodeProvider(Provider):
         return Status(True, "Signed in")
 
     async def list_models(self) -> list[ModelInfo]:
+        """The models and names Claude Code reports. When it reports none, the aliases it always takes."""
         default = self.config.get("model") or self.spec.default_model
-        return [ModelInfo(model, label, context_window=1_000_000, efforts=_EFFORTS, default=model == default)
-                for model, label in _MODELS]
+        try:
+            rows = await asyncio.wait_for(self._server_models(), 20)
+        except Exception:  # not installed, an old Claude Code or no answer: the aliases still work
+            rows = []
+        models = []
+        for row in rows:
+            value = str(row.get("value") or "")
+            if not value or value == "default":  # "default" repeats one of the others
+                continue
+            name = str(row.get("displayName") or "")
+            efforts = row.get("supportedEffortLevels") or []
+            models.append(ModelInfo(value, model_name(str(row.get("resolvedModel") or value), name),
+                                    context_window=1_000_000 if value in _ALIASES else None,
+                                    efforts=[str(e) for e in efforts], default=value == default))
+        return models or [ModelInfo(alias, context_window=1_000_000, efforts=_EFFORTS, default=alias == default)
+                          for alias in _ALIASES]
+
+    async def _server_models(self) -> list[dict[str, Any]]:
+        """The model list of Claude Code's start-up answer. No prompt is sent, so no model runs."""
+        from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+
+        cli = _cli_path()
+        if cli is None:
+            return []
+        client = ClaudeSDKClient(ClaudeAgentOptions(cli_path=cli, env=_child_env(), setting_sources=[]))
+        try:
+            await client.connect()
+            info = await client.get_server_info()
+        finally:
+            await client.disconnect()
+        return [row for row in (info or {}).get("models") or [] if isinstance(row, dict)]
 
     async def stream(self, request: Request) -> AsyncIterator[Event]:
         try:
@@ -162,6 +193,7 @@ class ClaudeCodeProvider(Provider):
         streamed_tools: set[str] = set()
         open_tools: dict[int, str] = {}  # block index -> tool id, for the message being streamed
         finished = False
+        answering = ""  # the model id Claude Code reported last
         client = ClaudeSDKClient(options)
         try:
             await client.connect()
@@ -177,6 +209,10 @@ class ClaudeCodeProvider(Provider):
                         continue
                     if message.error:
                         raise _assistant_error(str(message.error))
+                    used_model = str(getattr(message, "model", "") or "")
+                    if used_model and used_model != answering and not used_model.startswith("<"):
+                        answering = used_model
+                        yield ev.model(answering)
                     for item in message.content:
                         if isinstance(item, TextBlock):
                             yield ev.block({"type": "text", "text": item.text})
@@ -203,6 +239,10 @@ class ClaudeCodeProvider(Provider):
                         yield ev.tool_result(item.tool_use_id, text, bool(item.is_error), origin="provider",
                                              images=pictures)
                 elif isinstance(message, SystemMessage):
+                    started = str(message.data.get("model") or "") if message.subtype == "init" else ""
+                    if started and started != answering:
+                        answering = started
+                        yield ev.model(answering)
                     if message.subtype == "init" and message.data.get("session_id"):
                         # Saved at once, so a stopped turn can still be resumed.
                         yield ev.state({"session_id": message.data["session_id"], "seen": len(request.messages)})

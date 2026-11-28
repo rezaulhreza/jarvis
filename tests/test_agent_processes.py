@@ -9,10 +9,11 @@ import textwrap
 
 import pytest
 
-from jarvis.llm import codex
+from jarvis.llm import Registry, acp, codex
 from jarvis.llm.acp import AcpProvider
-from jarvis.llm.catalog import acp_spec
+from jarvis.llm.catalog import BY_ID, acp_spec
 from jarvis.llm.types import ProviderError, Request
+from jarvis.runtime.config import Settings
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX process ids and groups")
 
@@ -108,6 +109,50 @@ async def _until_started(started, count: int = 2) -> None:
     raise AssertionError("the fake agent did not start")
 
 
+@pytest.mark.parametrize("mode", ["ok", "errors", "hangs", "ignores-stdin"])
+async def test_listing_models_leaves_no_process(agent, monkeypatch, mode):
+    make, started, _ = agent
+    monkeypatch.setattr(acp, "_LIST_SECONDS", 1.5)
+    await make(mode).list_models()
+    assert len(started()) == 2 and await _all_stopped(started())
+
+
+@pytest.mark.parametrize("mode", ["list-ok", "list-fails", "list-hangs"])
+async def test_the_models_command_leaves_no_process(agent, monkeypatch, mode):
+    make, started, command = agent
+    monkeypatch.setattr(acp, "_LIST_SECONDS", 1.5)
+    make(mode)
+    await acp._listed_models(tuple(command))
+    assert len(started()) == 2 and await _all_stopped(started())
+
+
+@pytest.mark.parametrize("mode", ["hangs", "list-hangs"])
+async def test_a_cancelled_list_leaves_no_process(agent, mode):
+    make, started, command = agent
+    provider = make(mode)
+    if mode == "list-hangs":
+        task = asyncio.create_task(acp._listed_models(tuple(command)))
+    else:
+        task = asyncio.create_task(provider.list_models())
+    await _until_started(started)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await _all_stopped(started())
+
+
+async def test_closing_the_registry_stops_a_list_still_running(agent, tmp_path, monkeypatch):
+    make, started, command = agent
+    make("hangs")
+    monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path))
+    registry = Registry(Settings(tmp_path / "settings.yaml"))
+    registry.settings.set_provider("fake", acp=command)
+    await registry.model_name("fake", "some-model", timeout=1.0)  # gives up; the list goes on behind
+    await _until_started(started)
+    await registry.aclose()
+    assert await _all_stopped(started())
+
+
 def _request(tmp_path) -> Request:
     return Request(model="default", messages=[{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
                    cwd=str(tmp_path))
@@ -121,6 +166,11 @@ async def test_a_turn_leaves_no_process(agent, tmp_path, mode):
     except ProviderError:
         pass
     assert len(started()) == 2 and await _all_stopped(started())
+
+
+def test_opencode_lists_with_a_private_server():
+    # Without --standalone, `opencode models` starts a shared background server that stays running.
+    assert BY_ID["opencode"].models_command == ("opencode", "models", "--standalone")
 
 
 async def test_a_cancel_while_codex_is_closing_still_kills_it():
