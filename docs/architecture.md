@@ -104,7 +104,7 @@ Usage events carry the context size. Two things keep a small context window usef
 
 `jarvis/runtime/memory.py` keeps the two memory files, the skills and the saved workflows as plain files. `jarvis/knowledge/` extracts text from documents, splits it into chunks and searches it in SQLite by keyword, and by meaning when an embedding model is set.
 
-Jarvis comes with skills of its own in `config/skills/`. Google Calendar is one of them (`config/skills/google-calendar/`), and it has no Python module. The skill tells the model how to use Google's `gwscli` tool through the shell. `is_read_only_command()` in `jarvis/runtime/agent.py` knows which `gwscli` calendar commands only read, so those run without a question, and `jarvis calendar` in `jarvis/cli.py` helps with the sign-in.
+Jarvis comes with skills of its own in `config/skills/`. Google Workspace is one of them (`config/skills/google-workspace/`). The skill tells the model how to use the `gws` command-line tool, or Google's `gwscli`, through the shell. No Python code calls a Google API. `jarvis/integrations/google.py` finds the tool and reads its sign-in state for `jarvis google` and the Connectors page. `is_read_only_command()` in `jarvis/runtime/agent.py` knows which `gws` and `gwscli` commands only read, so those run without a question.
 
 ## Sessions and projects
 

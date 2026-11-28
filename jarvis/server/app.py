@@ -488,6 +488,35 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
                          "ready": bool(state.get("ready")), "tools": state.get("tools", 0), "error": state.get("error", "")})
         return {"connectors": rows, "tool_names": [tool.name for tool in services.connectors.tools()]}
 
+    @app.get("/api/connectors/builtin")
+    async def builtin_connectors():
+        """Connectors that ship with Jarvis and are set up from the command line. No token is ever sent."""
+        from ..integrations import google as workspace
+        from ..integrations import telegram as bot
+
+        has_token = bool(bot.bot_token(services.settings))
+        users = len(bot.allowed_users(services.settings.section("telegram")))
+        if not has_token:
+            telegram = ("off", "Connect a bot that you make with @BotFather.", "jarvis telegram setup")
+        elif not users:
+            telegram = ("attention", "A bot token is set, but nobody is on the allow list.", "jarvis telegram setup")
+        else:
+            telegram = ("ready", f"Set up for {users} {'person' if users == 1 else 'people'}. Start the bot to use it.",
+                        "jarvis telegram run")
+        found = await asyncio.to_thread(workspace.google_state, 10)
+        state = "ready" if found.state == "ready" else "off" if found.state == "missing" else "attention"
+        guide = "https://github.com/rezaulhreza/jarvis/blob/main/docs/"
+        return {"connectors": [
+            {"id": "telegram", "label": "Telegram", "description": "Talk to Jarvis from Telegram.",
+             "state": telegram[0], "message": telegram[1], "command": telegram[2], "services": [],
+             "guide": guide + "telegram.md"},
+            {"id": "google_workspace", "label": "Google Workspace",
+             "description": "Use Gmail, Calendar, Drive, Docs, Sheets and more.",
+             "state": state, "message": found.message, "services": list(found.services),
+             "command": "jarvis google status" if state == "ready" else "jarvis google setup",
+             "guide": workspace.GOOGLE_GUIDE},
+        ]}
+
     @app.put("/api/connectors/{name}")
     async def save_connector(name: str, body: dict[str, Any]):
         if not name.replace("-", "").replace("_", "").isalnum():

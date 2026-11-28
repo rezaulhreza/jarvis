@@ -61,6 +61,19 @@ _READ_ONLY_CMD = {"echo", "dir", "type", "ver"}
 _READ_ONLY_GIT = {"status", "diff", "log", "show", "blame", "describe", "rev-parse", "ls-files", "shortlog"}
 # gwscli calendar actions that only read (developers.google.com/workspace/guides/workspace-cli).
 _READ_ONLY_GWSCLI = {"list_calendars", "list_events", "get_event", "search_events", "suggest_time"}
+# gws (github.com/googleworkspace/cli): the API methods that only read, and the options Jarvis knows are harmless
+# with them. Any other option asks, which covers --output, --upload, --sanitize and --api-version.
+_GWS_READ_METHODS = {"list", "get"}
+_GWS_FLAGS = {"--page-all", "--dry-run"}
+_GWS_VALUE_FLAGS = {"--params", "--json", "--format", "--page-limit", "--page-delay"}
+_GWS_AGENDA_FLAGS = {"--today", "--tomorrow", "--week", "--dry-run"}
+_GWS_AGENDA_VALUE_FLAGS = {"--days", "--calendar", "--timezone", "--format"}
+# Words after `gws` that are not Google APIs. Some of their commands write and take no notice of --dry-run.
+_GWS_NOT_APIS = {"auth", "schema", "generate-skills", "workflow", "wf"}
+_GWS_DRY_RUN_HELPERS = (["calendar", "+insert"], ["gmail", "+send"])  # other helpers may ignore --dry-run
+_QUOTED = re.compile(r'''\\.|'[^']*'|"(?:\\.|[^"\\])*"''')  # an escaped character or a quoted piece
+_EXPANDS = ("{", "*", "?", "[")  # unquoted, the shell can turn these into more words
+_GWS_WORD = re.compile(r"\+?[A-Za-z][\w.:+-]*")
 _UNSAFE_SHELL = (";", ">", "<", "`", "$(", "\n")
 _UNSAFE_CMD = ("%", "^", "(", ")", "!")  # cmd.exe expands, escapes and groups with these
 _FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
@@ -100,6 +113,77 @@ def _gwscli_reads(arguments: list[str]) -> bool:
     return rest[0] in _READ_ONLY_GWSCLI or rest == ["--help"] or (len(rest) == 2 and rest[1] in ("--help", "--schema"))
 
 
+def _gws_options(options: list[str], flags: set[str], value_flags: set[str]) -> dict[str, str] | None:
+    """The options of a gws command with their values, or None when one of them is not in these sets."""
+    found: dict[str, str] = {}
+    words = iter(options)
+    for word in words:
+        name, equals, value = word.partition("=")
+        if word in flags:
+            found[word] = ""
+        elif name in value_flags:
+            if not equals:
+                value = next(words, "-")
+                if value.startswith("-"):
+                    return None
+            if name in found:
+                return None
+            found[name] = value
+        else:
+            return None
+    return found
+
+
+def _gws_saves_a_file(params: str) -> bool:
+    """True when --params asks for a file's content. gws then writes it to disk, even without --output."""
+    try:
+        data = json.loads(params)
+    except ValueError:
+        return True
+    return not isinstance(data, dict) or "alt" in data
+
+
+def _gws_reads(arguments: list[str]) -> bool:
+    """True for a gws command that only reads: list, get, freebusy query, +agenda, schema, help, auth status.
+
+    --dry-run counts for API methods and a few helpers. The check is strict, because gws drops `--api-version`
+    together with the word after it, so a --help or --dry-run in the text may never reach the command.
+    """
+    if any("$" in word for word in arguments):
+        return False  # the shell can turn a variable into more options
+    count = next((i for i, word in enumerate(arguments) if word.startswith("-")), len(arguments))
+    words, options = arguments[:count], arguments[count:]
+    if not words:
+        return options in (["--help"], ["-h"], ["--version"])
+    if not all(_GWS_WORD.fullmatch(word) for word in words) or words[0] == "generate-skills":
+        return False
+    if options in (["--help"], ["-h"]):
+        return True
+    if words[0] == "schema":
+        return len(words) == 2 and options in ([], ["--resolve-refs"])
+    if words == ["auth", "status"]:
+        return not options
+    if words == ["calendar", "+agenda"]:
+        return _gws_options(options, _GWS_AGENDA_FLAGS, _GWS_AGENDA_VALUE_FLAGS) is not None
+    if words[0] in _GWS_NOT_APIS or words[0].startswith("+"):
+        return False
+    helper = any(word.startswith("+") for word in words)
+    if "--dry-run" in options and words in _GWS_DRY_RUN_HELPERS:
+        # A helper has options of its own. gws takes --dry-run as an option or stops with an error, as long as
+        # nothing removes the word first.
+        return not any(word.startswith(("--api-version", "--upload", "--output", "--sanitize", "-o")) or word == "--"
+                       for word in options)
+    if helper:
+        return False
+    found = _gws_options(options, _GWS_FLAGS, _GWS_VALUE_FLAGS)
+    if found is None:
+        return False
+    if "--dry-run" in found:
+        return len(words) >= 3
+    reads = len(words) >= 3 and words[-1] in _GWS_READ_METHODS or words == ["calendar", "freebusy", "query"]
+    return reads and not ("--params" in found and _gws_saves_a_file(found["--params"]))
+
+
 def is_read_only_command(command: str) -> bool:
     """True when a shell command can only read: known programs, joined by pipes at most."""
     if not command.strip() or any(token in command for token in _UNSAFE_SHELL):
@@ -123,6 +207,9 @@ def is_read_only_command(command: str) -> bool:
                 return False
         elif program == "gwscli":
             if not _gwscli_reads(words[1:]):
+                return False
+        elif program == "gws":
+            if any(token in _QUOTED.sub("", part) for token in _EXPANDS) or not _gws_reads(words[1:]):
                 return False
         elif program not in _READ_ONLY:
             return False

@@ -51,6 +51,7 @@ jarvis/
 │   └── config.py         # Settings file
 ├── knowledge/        # Document extraction, chunking, search
 ├── integrations/     # Other interfaces on the same agent
+│   ├── google.py         # Google Workspace tool and sign-in state (gws, gwscli)
 │   └── telegram.py       # Telegram bot (Bot API over httpx, long polling)
 ├── server/app.py     # REST API and WebSocket
 ├── tui/app.py        # Terminal UI
@@ -82,7 +83,7 @@ jarvis connectors               # MCP servers and their tools
 jarvis browser-use              # connect Browser Pilot
 jarvis computer enable          # turn computer use on (check, disable)
 jarvis telegram setup           # Telegram bot (run, status, allow)
-jarvis calendar setup           # Google Calendar through gwscli (status)
+jarvis google setup             # Google Workspace through gws or gwscli (status)
 jarvis voice setup              # built-in local voice (status, say)
 
 cd web && npm install
