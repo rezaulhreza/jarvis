@@ -139,6 +139,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         yield
         for turn in list(agent.turns.values()):
             turn.cancel()
+        await agent.titles.stop()
         await services.aclose()
 
     app = FastAPI(title="Jarvis", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -326,6 +327,8 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             raise HTTPException(400, str(exc)) from exc
         if fields:  # a mark alone must not move the chat in the list
             services.store.update_session(session_id, **fields)
+        if "title" in fields:
+            agent.titles.renamed(session_id, fields["title"])
         return _public_session(services.store.session(session_id), agent, services)
 
     @app.delete("/api/sessions/{session_id}")

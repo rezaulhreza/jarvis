@@ -9,9 +9,10 @@ chat:
   effort: null                  # low | medium | high | xhigh | max, for models that take it
   persona: default
   vision: null                  # provider/model that describes images for a text-only chat model
-  fast: null                    # provider/model for summaries
+  fast: null                    # provider/model for summaries and chat titles
   fallbacks: []                 # provider/model list, tried in order when the main model fails
   max_steps: 60                 # the most tool steps in one turn
+  auto_title: true              # a model names each new chat in the background; false keeps the first message as the title
   compact_at: 0.8               # summarise older messages when the chat fills this share of the context window
 
 providers:

@@ -66,6 +66,7 @@ def services(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     from jarvis.runtime.config import ensure_dirs
     instance = Services(ensure_dirs())
+    instance.settings.set_chat(auto_title=False)  # a chat title is a model call of its own; its tests turn it on
     yield instance
     instance.store.close()
 

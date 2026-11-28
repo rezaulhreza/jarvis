@@ -164,6 +164,8 @@ async def _once(text: str, model: str | None, mode: str | None, effort: str | No
                 await running.wait()
         for task in followers.values():
             task.cancel()
+        if agent is not None:
+            await agent.titles.stop()
         await services.aclose()
 
 

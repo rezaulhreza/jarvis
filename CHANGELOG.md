@@ -8,6 +8,7 @@
 - A task list shows Jarvis's plan while it works, and the footer shows how long the turn runs and how many tokens it used.
 - The web UI and the desktop app have panes for the project's files, a browser for pages on your computer, a terminal, and an info panel with the folder, branch, context use and connectors. Ctrl+Shift+F, Ctrl+Shift+B and Ctrl+J open them (Cmd on a Mac).
 - Each chat in the sidebar has a menu: pin, mark as unread, rename, fork, move to a section of your own, archive and delete. A chat that links to GitHub pull requests shows how many.
+- A new chat gets a short name by itself shortly after your first message. A name you give a chat stays. Set `chat.auto_title: false` to keep the first message as the name.
 - Your own messages have a copy button.
 - Jarvis saves and updates what it remembers about you from your chats. Each change shows in the chat and can be undone. Set `memory.auto: false` to save only when you ask.
 - Jarvis works with all of Google Workspace (Gmail, Calendar, Drive, Docs, Sheets, Tasks, contacts and more) through the `gws` command-line tool, as well as Google's own `gwscli`. `jarvis google setup` connects it.

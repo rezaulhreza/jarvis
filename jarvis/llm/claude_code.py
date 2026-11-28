@@ -293,6 +293,10 @@ def option_fields(request: Request, lean: bool, mcp_servers: dict[str, Any]) -> 
         "resume": request.state.get("session_id"),
         "effort": request.effort,
     }
+    if request.plain:
+        fields.update(system_prompt=request.system or None, setting_sources=[], strict_mcp_config=True,
+                      tools=[], max_turns=1)
+        return fields
     if lean:
         hosted = [f"mcp__{MCP_SERVER}__{tool.name}" for tool in request.extra_tools]
         fields.update(system_prompt=request.system or None,
