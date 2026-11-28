@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from .. import __version__
 from ..llm import ProviderError
 from ..llm.catalog import BY_ID, flag
-from ..runtime import computer, media
+from ..runtime import computer, local_voice, media
 from ..runtime.agent import Agent, Turn
 from ..runtime.config import EFFORTS, PERMISSION_MODES, ConfigError
 from ..runtime.memory import MemoryError_
@@ -580,6 +580,21 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
                                       file.content_type or "audio/webm", language)
         return {"text": text}
 
+    @app.get("/api/voice/local")
+    async def local_voice_status():
+        """The built-in voice: its state, its size on disk and the download in progress."""
+        return await asyncio.to_thread(local_voice.status, services.settings.section("voice"))
+
+    @app.post("/api/voice/local/{action}")
+    async def local_voice_action(action: str):
+        if action not in _VOICE_ACTIONS:
+            raise HTTPException(404, "Unknown voice action.")
+        try:
+            await asyncio.to_thread(_voice_action, action, services.settings.section("voice"))
+        except local_voice.VoiceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return await local_voice_status()
+
     @app.post("/api/voice/speak")
     async def speak(body: dict[str, Any]):
         text = str(body.get("text") or "").strip()
@@ -777,6 +792,28 @@ def _check_route(services: Services, name: str, value: Any) -> None:
     if services.registry.split_route(value.strip()) is None:
         provider = value.strip().partition("/")[0]
         raise HTTPException(400, f"{name} must be a provider or provider/model. Jarvis has no provider called {provider}.")
+
+
+_VOICE_ACTIONS = ("download", "unload", "disable", "enable", "reinstall")
+
+
+def _voice_action(action: str, section: dict[str, Any]) -> None:
+    """One change to the built-in voice. Downloads run in the background; ``status`` shows their progress."""
+    if action == "unload":
+        local_voice.unload()
+    elif action == "disable":
+        local_voice.disable()
+    elif action == "enable":
+        local_voice.enable()
+        local_voice.autostart(section)
+    else:
+        local_voice.require_engine()  # before re-install deletes anything
+        if action == "reinstall":
+            local_voice.remove_models()
+            local_voice.enable()
+        elif local_voice.is_disabled():
+            raise local_voice.VoiceError(local_voice.OFF_MESSAGE)
+        local_voice.background.start()
 
 
 def _sections(services: Services) -> dict[str, dict[str, Any]]:

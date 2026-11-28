@@ -53,6 +53,12 @@ def call(tool_id: str, name: str, arguments: dict[str, Any]) -> list[Event]:
     return [ev.tool_start(tool_id, name), ev.tool_call(tool_id, name, arguments), ev.stop("tool_use")]
 
 
+@pytest.fixture(autouse=True)
+def no_voice_download(monkeypatch):
+    """No test may download the voice models by starting the web UI, the window or the terminal UI."""
+    monkeypatch.setenv("JARVIS_NO_VOICE_DOWNLOAD", "1")
+
+
 @pytest.fixture
 def services(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path / "data"))

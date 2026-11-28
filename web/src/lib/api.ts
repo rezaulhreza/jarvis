@@ -1,4 +1,4 @@
-import type { AppState, Block, ChatSettings, FolderList, Limits, ModelRow, Project, ProviderRow, RewindResult, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
+import type { AppState, Block, ChatSettings, FolderList, Limits, LocalVoice, ModelRow, Project, ProviderRow, RewindResult, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
 
 export interface Skill { name: string; description: string; body: string; own: boolean }
 
@@ -14,6 +14,8 @@ export interface Connector {
   tools: number
   error: string
 }
+
+export type VoiceAction = 'download' | 'unload' | 'disable' | 'enable' | 'reinstall'
 
 export class ApiError extends Error {
   hint?: string
@@ -141,5 +143,7 @@ export const api = {
     }
     return response
   },
+  localVoice: () => request<LocalVoice>('/api/voice/local'),
+  localVoiceAction: (action: VoiceAction) => request<LocalVoice>(`/api/voice/local/${action}`, { method: 'POST' }),
   fileUrl: (path: string) => `/api/files?path=${encodeURIComponent(path)}`,
 }

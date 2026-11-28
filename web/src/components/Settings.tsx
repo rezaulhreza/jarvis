@@ -10,6 +10,7 @@ import type { SettingsTab } from '../lib/store'
 import type { Limits, ProviderRow, UsageTotal, Workflow } from '../lib/types'
 import { Dialog } from './Dialog'
 import { WakeSetting } from './WakeWord'
+import { LocalVoiceSettings } from './LocalVoice'
 import { sampleVoice } from '../lib/voice'
 
 // One empty list while the app loads: a new array on every read would make React render again and again.
@@ -272,8 +273,9 @@ function Voice() {
   return (
     <>
       <Section title="Voice" intro={builtIn ? 'Jarvis uses its built-in voice, on this computer.'
-        : nothing ? 'To talk with Jarvis, run jarvis voice setup in a terminal. It installs a voice that runs on this computer.'
+        : nothing ? 'To talk with Jarvis, set up the voice on this computer, or set a speech server below.'
           : 'Jarvis uses the speech server set below.'}>
+        <LocalVoiceSettings />
         <WakeSetting />
         <Field label="Speech-to-text model" help={ROUTE_HELP.replace('ollama/llava', 'groq/whisper-large-v3')}>
           <SavedInput value={sections.voice.stt ?? ''} placeholder="local, or provider/model" onSave={save('voice', 'stt')} />

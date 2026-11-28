@@ -113,6 +113,15 @@ export interface Capabilities {
   voice?: string | null
 }
 
+/** The built-in voice, as /api/voice/local reports it. */
+export interface LocalVoice {
+  state: 'off' | 'no_extra' | 'downloading' | 'failed' | 'not_installed' | 'loaded' | 'installed'
+  disk_bytes: number
+  download_bytes: number // what is still missing
+  download: { item: string | null; done: number; total: number }
+  error: string
+}
+
 export interface AppState {
   version: string
   cwd: string
