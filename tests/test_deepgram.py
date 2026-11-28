@@ -205,9 +205,9 @@ def test_a_base_url_in_settings_is_used(services, api):
     assert api.requests[0].url.host == "api.eu.deepgram.com" and api.requests[0].url.path == "/v1/listen"
 
 
-def test_deepgram_is_never_picked_for_chat(services, monkeypatch):
-    async def overview():
-        return [{"id": "deepgram", "ready": True, "kind": "api"}]
-    monkeypatch.setattr(services.registry, "overview", overview)
-    with pytest.raises(media.ProviderError, match="No model provider is ready"):
-        asyncio.run(services.registry.resolve())
+def test_deepgram_is_never_offered_for_chat(services, monkeypatch):
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "test-key")
+    provider = services.registry.get("deepgram")
+    status = asyncio.run(provider.status())
+    assert not status.ready and "speech only" in status.detail.lower() and "voice.stt" in status.hint
+    assert asyncio.run(provider.list_models()) == []

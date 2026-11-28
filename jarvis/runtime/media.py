@@ -17,8 +17,8 @@ from typing import Any
 import httpx
 
 from ..llm import ProviderError, Registry
-from ..llm.elevenlabs import ElevenLabsProvider
 from ..llm.openai_compat import OpenAICompatProvider, _error_message
+from ..llm.speech import SpeechProvider
 from . import deepgram, elevenlabs, local_voice, transcript
 from .config import data_dir
 
@@ -56,13 +56,13 @@ def speech_type(registry: Registry) -> str:
     return "audio/wav" if voice_engine(registry, "tts") == "local" else "audio/mpeg"
 
 
-def _elevenlabs(registry: Registry, what: str) -> tuple[ElevenLabsProvider, str] | None:
+def _elevenlabs(registry: Registry, what: str) -> tuple[SpeechProvider, str] | None:
     """The provider and model when the ``stt`` or ``tts`` route is ElevenLabs."""
     parsed = registry.split_route(registry.settings.section("voice").get(what))
     if parsed is None:
         return None
     provider = registry.get(parsed[0])
-    if not isinstance(provider, ElevenLabsProvider):
+    if not isinstance(provider, SpeechProvider) or provider.spec.id != "elevenlabs":
         return None
     if not parsed[1]:
         raise MediaError(f"No {provider.spec.label} model is set. Set `voice.{what}` to provider/model in settings.")

@@ -55,9 +55,9 @@ def _build(spec: Spec, config: dict[str, Any]) -> Provider:
     if spec.driver == "acp":
         from .acp import AcpProvider
         return AcpProvider(spec, config)
-    if spec.driver == "elevenlabs":
-        from .elevenlabs import ElevenLabsProvider
-        return ElevenLabsProvider(spec, config)
+    if spec.driver == "speech":
+        from .speech import SpeechProvider
+        return SpeechProvider(spec, config)
     from .openai_compat import OpenAICompatProvider
     return OpenAICompatProvider(spec, config)
 
@@ -191,8 +191,7 @@ class Registry:
         provider_id = provider_id or chat["provider"]
         if provider_id is None:
             order = {name: index for index, name in enumerate(PREFERENCE)}
-            ready = [row for row in await self.overview() if row["ready"] and row["kind"] != "agent"
-                     and self.spec(row["id"]).driver != "speech"]
+            ready = [row for row in await self.overview() if row["ready"] and row["kind"] != "agent"]
             ready.sort(key=lambda row: order.get(row["id"], len(order)))
             if not ready:
                 raise ProviderError("not_found", "No model provider is ready.",

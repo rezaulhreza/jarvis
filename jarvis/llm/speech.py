@@ -1,4 +1,7 @@
-"""ElevenLabs as a provider entry. It does speech only; the requests are in ``runtime/elevenlabs.py``."""
+"""A provider entry for a speech-only API (Deepgram, ElevenLabs). It never offers chat.
+
+The requests are in ``runtime/deepgram.py`` and ``runtime/elevenlabs.py``.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +13,7 @@ from .catalog import Spec
 from .types import Event, ModelInfo, ProviderError, Request, Status
 
 
-class ElevenLabsProvider(Provider):
+class SpeechProvider(Provider):
     def __init__(self, spec: Spec, config: dict[str, Any] | None = None):
         super().__init__(spec, config)
         self.base_url = str(self.config.get("base_url") or spec.base_url).rstrip("/")

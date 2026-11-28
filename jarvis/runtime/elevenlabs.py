@@ -14,8 +14,8 @@ from urllib.parse import quote
 
 import httpx
 
-from ..llm.elevenlabs import ElevenLabsProvider
 from ..llm.openai_compat import _error_message
+from ..llm.speech import SpeechProvider
 
 OUTPUT_FORMAT = "mp3_44100_128"  # MP3, like a speech server; this one needs no particular plan
 
@@ -30,7 +30,7 @@ class ElevenLabsError(Exception):
     pass
 
 
-def _headers(provider: ElevenLabsProvider) -> dict[str, str]:
+def _headers(provider: SpeechProvider) -> dict[str, str]:
     if not provider.api_key:
         raise ElevenLabsError(f"{provider.spec.label} needs an API key. Set {provider.spec.key_env[0]}.")
     return {"xi-api-key": provider.api_key}
@@ -51,7 +51,7 @@ def _fail(what: str, response: httpx.Response) -> ElevenLabsError:
     return ElevenLabsError(f"{what} failed ({response.status_code}): {message[:600]}")
 
 
-def _unreachable(provider: ElevenLabsProvider, what: str) -> ElevenLabsError:
+def _unreachable(provider: SpeechProvider, what: str) -> ElevenLabsError:
     return ElevenLabsError(f"Cannot reach {provider.spec.label} for {what}. Check the network connection, or run "
                            "`jarvis voice setup` to use the built-in voice.")
 
@@ -66,7 +66,7 @@ def key_terms(vocabulary: Any) -> list[str]:
             and not _BAD_TERM_CHARS & set(term)][:_MAX_TERMS]
 
 
-async def speak(provider: ElevenLabsProvider, model: str, text: str, voice: Any) -> AsyncIterator[bytes]:
+async def speak(provider: SpeechProvider, model: str, text: str, voice: Any) -> AsyncIterator[bytes]:
     """MP3 audio for ``text``, streamed. ``voice`` is an ElevenLabs voice id."""
     voice_id = str(voice or "").strip()
     if not voice_id:
@@ -87,7 +87,7 @@ async def speak(provider: ElevenLabsProvider, model: str, text: str, voice: Any)
         raise _unreachable(provider, "text-to-speech") from exc
 
 
-async def transcribe(provider: ElevenLabsProvider, model: str, audio: bytes, filename: str, mime: str,
+async def transcribe(provider: SpeechProvider, model: str, audio: bytes, filename: str, mime: str,
                      language: str | None = None, vocabulary: Any = None) -> str:
     """The text of one recording, in one request."""
     headers = _headers(provider)
