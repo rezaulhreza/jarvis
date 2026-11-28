@@ -37,7 +37,7 @@ jobs:
         # The Qt window needs these from the system. With them present, PyInstaller puts them in the app.
         run: sudo apt-get update && sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0
       - name: Install
-        run: pip install -e ".[anthropic,connectors,desktop,pdf,search,voice,dev]" pyinstaller pillow
+        run: pip install -e ".[all,dev]" pyinstaller pillow
       - name: Test
         run: pytest -q
       - name: Package
