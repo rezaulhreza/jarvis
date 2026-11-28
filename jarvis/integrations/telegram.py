@@ -47,8 +47,8 @@ HELP = """Send a message and Jarvis answers here. You can also send photos, docu
 /project <path> works in another folder, in a new chat.
 /help shows this message."""
 
-VOICE_HELP = ("Jarvis needs a speech-to-text model to read voice messages. Set voice.stt in the settings file "
-              "to a provider and model, for example groq/whisper-large-v3, and start the bot again.")
+VOICE_HELP = ("Jarvis cannot read voice messages yet. Run jarvis voice setup on your computer to install the "
+              "built-in voice, or set voice.stt in the settings file to a speech server. Then start the bot again.")
 
 
 class TelegramError(Exception):
