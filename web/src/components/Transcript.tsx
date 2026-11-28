@@ -184,11 +184,16 @@ const UserMessage = memo(function UserMessage({ entry, filesAfter, idle }: { ent
         )}
         {text && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>}
       </div>
-      {canEdit && !asking && (
-        <button type="button" className="btn btn-ghost btn-sm mt-0.5 !h-6 !px-1.5 text-[12px] text-muted opacity-0 focus-visible:opacity-100 group-hover/user:opacity-100"
-          onClick={() => setAsking(true)} title="Take this message back to change it">
-          <Pencil size={12} aria-hidden /> Edit
-        </button>
+      {!asking && (text || canEdit) && (
+        <div className="mt-1 flex h-7 items-center gap-1 text-[12px] text-muted opacity-0 transition-opacity focus-within:opacity-100 group-hover/user:opacity-100">
+          {text && <CopyButton text={text} label="Copy message" className="icon-btn !h-6 !w-6" />}
+          {canEdit && (
+            <button type="button" className="btn btn-ghost btn-sm !h-6 !px-1.5 text-[12px] text-muted"
+              onClick={() => setAsking(true)} title="Take this message back to change it">
+              <Pencil size={12} aria-hidden /> Edit
+            </button>
+          )}
+        </div>
       )}
       {canEdit && asking && (
         <RewindConfirm question="This removes this message and everything after it." action="Edit" files={filesAfter}
