@@ -18,7 +18,7 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="the terminal needs a PO
 def work(tmp_path):
     folder = tmp_path / "work"
     (folder / "src").mkdir(parents=True)
-    (folder / "src" / "main.py").write_text("print('hi')\n")
+    (folder / "src" / "main.py").write_bytes(b"print('hi')\n")  # exact bytes: write_text writes \r\n on Windows
     (folder / "README.md").write_text("# Demo\n")
     (folder / ".git").mkdir()
     (folder / "logo.bin").write_bytes(b"\x89PNG\x00\x00data")
