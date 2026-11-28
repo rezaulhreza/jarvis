@@ -6,18 +6,19 @@ import { EmptyState } from './components/EmptyState'
 import { ModelPicker } from './components/ModelPicker'
 import { SettingsDialog } from './components/Settings'
 import { Sidebar } from './components/Sidebar'
-import { FolderPicker, ProjectSwitch } from './components/Projects'
+import { FolderPicker } from './components/Projects'
 import { Toast } from './components/Toast'
 import { CameraPreview } from './components/Camera'
+import { PictureViewer } from './components/Preview'
 import { VoiceChip, VoiceOutline } from './components/VoiceMode'
 import { WakeChip } from './components/WakeWord'
 import { Transcript } from './components/Transcript'
 import { actions, getState, PaneContext, paneBusy, useStore } from './lib/store'
+import { shortPath } from './lib/format'
 import { turnText } from './lib/turn'
 import { getVoiceState, sentencesOf, startDemo, stopVoice } from './lib/voice'
-import { startWake } from './lib/wake'
+import { setWakeWord, startWake } from './lib/wake'
 import type { PaneId } from './lib/store'
-
 
 /** One chat: its header, its conversation and its message box. */
 function ChatPane({ id }: { id: PaneId }) {
@@ -29,9 +30,11 @@ function ChatPane({ id }: { id: PaneId }) {
   const appCwd = useStore((state) => state.app?.cwd)
   const sidebarHidden = useStore((state) => state.sidebarHidden)
   const hasSide = useStore((state) => state.side !== null)
+  const project = useStore((state) => state.project)
   if (!pane) return null
   const main = id === 'main'
-  const cwd = session?.cwd ?? appCwd
+  // The folder of the open chat, or the one a new chat starts in.
+  const folder = session?.cwd ?? (pane?.activeId ? null : project) ?? appCwd ?? null
   return (
     <PaneContext.Provider value={id}>
       <section data-pane={id} aria-label={main ? 'Chat' : 'Side chat'}
@@ -55,14 +58,16 @@ function ChatPane({ id }: { id: PaneId }) {
               <button type="button" className="icon-btn !h-5 !w-5 shrink-0" aria-label="Clear the goal" onClick={() => void actions.setGoal(null, id)}><X size={12} /></button>
             </span>
           )}
-          {main && !session?.goal && <div className={clsx('min-w-0 shrink', hasSide && 'max-lg:hidden')}><ProjectSwitch cwd={cwd ?? null} chatCwd={session?.cwd ?? null} /></div>}
+          {main && !session?.goal && folder && (
+            <span className={clsx('mono min-w-0 max-w-[40%] shrink truncate px-1 text-[12px] text-muted', hasSide && 'max-lg:hidden')} title={folder}>{shortPath(folder)}</span>
+          )}
           {main && (
             <button type="button" className="icon-btn" disabled={!pane.activeId || hasSide} aria-label="Open a side chat"
               title={session?.side ? 'Open the side chat' : 'Ask a side question in a copy of this chat'} onClick={() => void actions.sideChat()}><PanelRight size={17} /></button>
           )}
           {main && (
             <button type="button" className={clsx('icon-btn', !sidebarHidden && 'md:hidden')} aria-label="New chat" title="New chat (Ctrl+Shift+O)"
-              onClick={() => actions.newChat()}><SquarePen size={16} /></button>
+              onClick={() => actions.startChatIn(null)}><SquarePen size={16} /></button>
           )}
           {!main && <button type="button" className="icon-btn" aria-label="Close the side chat" title="Close the side chat" onClick={() => actions.closeSide()}><X size={17} /></button>}
         </header>
@@ -101,6 +106,10 @@ export default function App() {
     document.title = title ? `${title} | Jarvis` : 'Jarvis'
   }, [title])
 
+  // The wake word is the user's own word from the voice settings.
+  const wakeWord = useStore((state) => state.app?.sections.voice.wake_word)
+  useEffect(() => { setWakeWord(wakeWord) }, [wakeWord])
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const state = getState()
@@ -117,7 +126,7 @@ export default function App() {
       }
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return
       const key = event.key.toLowerCase()
-      if (event.shiftKey && key === 'o') { event.preventDefault(); actions.newChat() }
+      if (event.shiftKey && key === 'o') { event.preventDefault(); actions.startChatIn(null) }
       else if (!event.shiftKey && key === 'b') { event.preventDefault(); actions.toggleChatList() }
       else if (!event.shiftKey && key === ',') { event.preventDefault(); actions.openSettings(state.settings ? null : 'models') }
     }
@@ -152,6 +161,7 @@ export default function App() {
       {!settings && !modelPicker && !folderPicker && <Toast />}
       <VoiceOutline />
       <CameraPreview />
+      <PictureViewer />
     </div>
   )
 }

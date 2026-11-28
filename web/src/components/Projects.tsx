@@ -1,46 +1,14 @@
-// Projects: a folder that new chats work in. The header switches between them, the home screen
+// Projects: a folder that new chats work in. The chat list groups chats by project, the home screen
 // lists the recent ones, and a folder browser picks one when there is no system dialog.
 
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, Folder, FolderOpen, GitBranch, Home, Loader2, X } from 'lucide-react'
+import { ChevronRight, Folder, GitBranch, Home, Loader2, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, ApiError } from '../lib/api'
 import { count, shortPath } from '../lib/format'
 import { actions, useStore } from '../lib/store'
 import type { FolderList, Project } from '../lib/types'
 import { Dialog } from './Dialog'
-import { Menu } from './Menu'
-
-const OPEN = '\u0000open'
-const CLOSE = '\u0000close'
-
-/** The open project in the chat header, with a menu to switch to another one or close it. */
-export function ProjectSwitch({ cwd, chatCwd }: { cwd: string | null; chatCwd: string | null }) {
-  const project = useStore((state) => state.project)
-  const projects = useStore((state) => state.projects)
-  const [open, setOpen] = useState(false)
-  const current = projects.find((item) => item.path === project)
-  // A chat from another folder (opened from all chats) shows its own folder, not the project.
-  const name = project && (!chatCwd || chatCwd === project) ? current?.name ?? project.split(/[\\/]/).pop() ?? project : null
-  const options = [
-    ...projects.filter((item) => item.exists).slice(0, 6).map((item) => ({ value: item.path, label: item.name, detail: shortPath(item.path) })),
-    { value: OPEN, label: 'Open a folder' },
-    ...(project ? [{ value: CLOSE, label: 'Close project' }] : []),
-  ]
-  function pick(value: string) {
-    if (value === OPEN) void actions.chooseFolder()
-    else if (value === CLOSE) actions.closeProject()
-    else if (value !== project) void actions.openProject(value)
-  }
-  return (
-    <Menu open={open} onOpen={setOpen} options={options} value={project ?? ''} onPick={pick} below align="right"
-      label={name ? `Project ${name}. Switch project` : 'Open a project'}>
-      {name ? <FolderOpen size={14} className="shrink-0 text-muted" aria-hidden /> : <Folder size={14} className="shrink-0 text-muted" aria-hidden />}
-      <span className={clsx('max-w-[11rem] truncate text-[12.5px]', !name && 'mono text-muted')}>{name ?? (cwd ? shortPath(cwd) : 'No project')}</span>
-      <ChevronDown size={13} className="shrink-0 text-muted" aria-hidden />
-    </Menu>
-  )
-}
 
 /** One project in the recent list on the home screen. */
 function ProjectRow({ project }: { project: Project }) {

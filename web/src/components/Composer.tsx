@@ -4,12 +4,14 @@ import clsx from 'clsx'
 import { api, ApiError } from '../lib/api'
 import { BUILT_IN_COMMANDS } from '../lib/commands'
 import { canUseCamera, setCaptureTarget, toggleCamera, useCamera } from '../lib/camera'
-import { compactNumber, exactTime, modeInfo, modelName, oneLine, untilTime } from '../lib/format'
-import { actions, paneBusy, toast, usePane, usePaneId, useStore } from '../lib/store'
+import { exactTime, modeInfo, modelName, oneLine, untilTime } from '../lib/format'
+import { actions, paneBusy, setDraftTarget, toast, usePane, usePaneId, useStore } from '../lib/store'
 import { userText } from '../lib/turn'
 import type { Block } from '../lib/types'
 import { configureVoice, dismissVoiceError, finishListening, stopVoice, toggleHandsFree, togglePushToTalk, useVoice, voiceSupport } from '../lib/voice'
 import { Menu } from './Menu'
+import { openPicture, openText } from '../lib/preview'
+import { UsageMeter } from './UsageMeter'
 import { VoiceBar } from './VoiceMode'
 
 interface Attachment { id: number; name: string; status: 'uploading' | 'ready' | 'error'; block?: Block; error?: string }
@@ -21,25 +23,6 @@ const NO_VOICE = { listen: false, speak: false, serverStt: false, serverTts: fal
 const IDLE_VOICE: ReturnType<typeof useVoice> = {
   phase: 'idle', handsFree: false, muted: false, heard: false, interim: '', said: '', pending: '', question: '', sentence: '',
   error: null, speakingKey: null, demo: null,
-}
-
-function ContextMeter() {
-  const context = usePane((pane) => pane.context)
-  if (!context?.used) return null
-  const share = context.window ? Math.min(context.used / context.window, 1) : null
-  const title = context.window
-    ? `${compactNumber(context.used)} of ${compactNumber(context.window)} tokens of context used`
-    : `${compactNumber(context.used)} tokens of context used`
-  return (
-    <div className="flex items-center gap-1.5 px-1 text-[12px] text-muted" title={title} role="img" aria-label={title}>
-      {share !== null && (
-        <span className="block h-1 w-10 overflow-hidden rounded-full bg-line">
-          <span className={clsx('block h-full rounded-full', share > 0.8 ? 'bg-warn' : 'bg-accent')} style={{ width: `${Math.max(share * 100, 4)}%` }} />
-        </span>
-      )}
-      <span className="mono whitespace-nowrap">{share !== null ? `${Math.round(share * 100)}%` : compactNumber(context.used)}</span>
-    </div>
-  )
 }
 
 /** The task list Jarvis keeps for the work in progress. */
@@ -169,6 +152,18 @@ export function Composer() {
     })
     return () => setCaptureTarget(null)
   }, [isMain])
+
+  // A message taken back by a rewind comes here to be edited and sent again.
+  useEffect(() => {
+    setDraftTarget(pane, (draft, blocks) => {
+      setText(draft)
+      setAttachments(blocks.map((block) => ({
+        id: ++attachmentId, name: 'name' in block && block.name ? block.name : block.type === 'image' ? 'Picture' : 'Attachment', status: 'ready' as const, block,
+      })))
+      window.setTimeout(() => input.current?.focus(), 0)
+    })
+    return () => setDraftTarget(pane, null)
+  }, [pane])
 
   // --- voice -------------------------------------------------------------------
 
@@ -362,7 +357,10 @@ export function Composer() {
             <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-[13.5px]" role="status">
               {voice.error ? (
                 <>
-                  <span className="min-w-0 flex-1 text-danger">{voice.error}</span>
+                  {/* The server's sentences name commands in backticks, such as `jarvis voice setup`. */}
+                  <span className="min-w-0 flex-1 text-danger [overflow-wrap:anywhere]">
+                    {voice.error.split('`').map((part, index) => (index % 2 ? <code key={index} className="mono rounded bg-sunken px-1 text-[12.5px] text-ink">{part}</code> : part))}
+                  </span>
                   <button type="button" className="icon-btn !h-6 !w-6" aria-label="Dismiss" onClick={dismissVoiceError}><X size={14} /></button>
                 </>
               ) : (
@@ -386,10 +384,19 @@ export function Composer() {
                   className={clsx('flex max-w-full items-center gap-2 rounded-lg border py-1 pl-1.5 pr-1 text-[13px]',
                     item.status === 'error' ? 'border-danger/50 bg-danger-soft' : 'border-line bg-sunken')}>
                   {item.status === 'uploading' ? <Loader2 size={14} className="spin mx-1 text-muted" aria-label="Uploading" />
-                    : item.block?.type === 'image' ? <img src={`data:${item.block.media_type};base64,${item.block.data}`} alt="" className="h-9 w-9 rounded object-cover" />
-                      : <FileText size={15} className="mx-1 text-muted" aria-hidden />}
+                    : item.block?.type === 'image' ? (
+                      <button type="button" data-picture onClick={(event) => openPicture(event.currentTarget)} aria-label={`Open ${item.name} full size`} className="shrink-0">
+                        <img src={`data:${item.block.media_type};base64,${item.block.data}`} alt={item.name} className="h-9 w-9 rounded object-cover" />
+                      </button>
+                    ) : <FileText size={15} className="mx-1 shrink-0 text-muted" aria-hidden />}
                   <span className="min-w-0">
-                    <span className="block max-w-[14rem] truncate">{item.name}</span>
+                    {item.block?.type === 'document' ? (
+                      // A document goes to the model as its text: a click shows exactly that text.
+                      <button type="button" className="block max-w-[14rem] truncate text-left hover:underline" title="Show the text Jarvis gets"
+                        onClick={() => item.block?.type === 'document' && openText(item.name, item.block.text, 'This is the text Jarvis gets from the file.')}>
+                        {item.name} <span className="text-[11px] text-muted">{(item.block.kind || item.name.split('.').pop() || '').toUpperCase().slice(0, 5)}</span>
+                      </button>
+                    ) : <span className="block max-w-[14rem] truncate">{item.name}</span>}
                     {item.status === 'error' && <span className="block max-w-[18rem] text-[12px] text-danger">{item.error}</span>}
                   </span>
                   <button type="button" className="icon-btn !h-6 !w-6" aria-label={`Remove ${item.name}`}
@@ -437,7 +444,7 @@ export function Composer() {
 
             <div className="ml-auto flex min-w-0 items-center gap-0.5">
               <LimitWarning />
-              <ContextMeter />
+              <UsageMeter />
               <div className="hidden @lg:block">
                 <Menu open={menu === 'mode'} onOpen={(open) => setMenu(open ? 'mode' : null)} options={modeOptions} value={mode}
                   onPick={(value) => void actions.setMode(value)} label="What Jarvis may do without asking">

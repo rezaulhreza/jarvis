@@ -3,10 +3,11 @@ import { AlertCircle, Check, ChevronRight, Loader2, ShieldQuestion } from 'lucid
 import clsx from 'clsx'
 import { api } from '../lib/api'
 import { duration, toolTitle } from '../lib/format'
-import { actions, usePaneId } from '../lib/store'
+import { actions, usePane, usePaneId } from '../lib/store'
 import type { ToolImage, ToolItem } from '../lib/types'
-import { Dialog } from './Dialog'
 import { CopyButton } from './Markdown'
+import { OpenWrittenPicture, Picture } from './Preview'
+import { isImagePath } from '../lib/preview'
 
 function Diff({ text }: { text: string }) {
   return (
@@ -30,35 +31,36 @@ function Diff({ text }: { text: string }) {
 }
 
 const SUB_AGENTS = new Set(['delegate', 'Agent', 'Task'])
+const WRITERS = new Set(['write_file', 'edit_file', 'Write', 'Edit'])
 
 /** Pictures a tool returned, as small thumbnails. One opens full size. */
 function Pictures({ images }: { images: ToolImage[] }) {
-  const [shown, setShown] = useState<number | null>(null)
-  const source = (image: ToolImage) => `data:${image.media_type};base64,${image.data}`
+  const one = images.length === 1
   return (
-    <>
-      <div className="mt-1 flex flex-wrap gap-2 pl-[22px]">
-        {images.map((image, index) => (
-          <button key={index} type="button" onClick={() => setShown(index)} aria-label={`Open picture ${index + 1} full size`}
-            className="overflow-hidden rounded-md border border-line hover:border-line-strong">
-            <img src={source(image)} alt="" className="block h-20 max-w-[10rem] object-cover" />
-          </button>
-        ))}
-      </div>
-      {shown !== null && images[shown] && (
-        <Dialog title="Picture" onClose={() => setShown(null)} className="w-[min(72rem,calc(100vw-24px))]">
-          <div className="flex max-h-[calc(100dvh-5rem)] items-center justify-center overflow-auto bg-sunken p-3">
-            <img src={source(images[shown])} alt="What the tool returned" className="max-w-full object-contain" />
-          </div>
-        </Dialog>
-      )}
-    </>
+    <div className="mt-1 flex flex-wrap gap-2 pl-[22px]">
+      {images.map((image, index) => (
+        <Picture key={index} src={`data:${image.media_type};base64,${image.data}`} alt={one ? 'the picture' : `picture ${index + 1}`}
+          height={one ? 'max-h-56' : 'h-24'} />
+      ))}
+    </div>
   )
 }
 
 const RISK_COPY: Record<string, string> = {
   exec: 'Jarvis wants to run this.',
   edit: 'Jarvis wants to change a file.',
+}
+
+/**
+ * The words of the "always" button. The server's key is the tool, a colon, then one program ("Bash:git")
+ * or a whole chained command; a tool with no command has no colon.
+ */
+function alwaysLabel(tool: ToolItem): string {
+  const key = tool.approval?.always ?? ''
+  const cut = key.indexOf(':')
+  if (cut === -1) return `Always allow ${toolTitle(tool).label}`
+  const rest = key.slice(cut + 1).trim()
+  return /\s/.test(rest) || !rest ? 'Always allow this command' : `Always allow ${rest}`
 }
 
 function Approval({ tool }: { tool: ToolItem }) {
@@ -83,17 +85,17 @@ function Approval({ tool }: { tool: ToolItem }) {
     if (key === 'n' || key === 'escape') { event.preventDefault(); event.stopPropagation(); decide('deny') }
   }
   return (
-    <div role="group" aria-label="Approval needed" onKeyDown={onKey} className="mt-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2.5">
+    <div role="group" aria-label="Approval needed" onKeyDown={onKey} className="mt-2 min-w-0 rounded-md border border-warn/40 bg-warn-soft px-3 py-2.5">
       <div className="flex items-center gap-2 text-[13.5px] font-medium">
         <ShieldQuestion size={16} className="text-warn" aria-hidden />
         {RISK_COPY[tool.approval?.risk ?? ''] ?? 'Jarvis needs your approval.'}
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
         <button ref={allow} type="button" className="btn btn-primary btn-sm" onClick={() => decide('once')}>
           Allow once <span className="kbd !border-transparent !bg-transparent !text-current opacity-70">Y</span>
         </button>
-        <button type="button" className="btn btn-sm" onClick={() => decide('always')} title="Allow this for the rest of the chat">
-          Always allow <span className="mono text-[12px]">{tool.approval?.always}</span> <span className="kbd">A</span>
+        <button type="button" className="btn btn-sm min-w-0 max-w-full" onClick={() => decide('always')} title="Allow this for the rest of the chat">
+          <span className="min-w-0 truncate">{alwaysLabel(tool)}</span> <span className="kbd shrink-0">A</span>
         </button>
         <button type="button" className="btn btn-sm" onClick={() => decide('deny')}>
           Deny <span className="kbd">N</span>
@@ -116,6 +118,10 @@ export const ToolCard = memo(function ToolCard({ tool }: { tool: ToolItem }) {
   const waiting = tool.status === 'waiting'
   const expanded = open || waiting
   const { label, summary, detail, plain } = toolTitle(tool)
+  const sessionId = usePane((pane) => pane.activeId)
+  // A picture Jarvis wrote or edited (an SVG, say) can be opened as a picture, not only read as a diff.
+  const writtenPath = tool.status === 'ok' && WRITERS.has(tool.name) ? String(tool.input?.path ?? tool.meta.path ?? '') : ''
+  const written = writtenPath && isImagePath(writtenPath) ? writtenPath : ''
   // A sub-agent reports its steps as output; show the last few while it works.
   const agent = SUB_AGENTS.has(tool.name)
   const lines = tool.status === 'running' && tool.output ? tool.output.trimEnd().split('\n') : []
@@ -167,10 +173,11 @@ export const ToolCard = memo(function ToolCard({ tool }: { tool: ToolItem }) {
       {expanded && (
         <div className="pop pb-2 pl-[22px]">
           {showArguments && (
-            <pre className="mono max-h-64 overflow-auto whitespace-pre-wrap rounded-md border border-line bg-sunken px-3 py-2 text-[12.5px] leading-[1.5]">{argumentsText}</pre>
+            <pre className="mono max-h-64 overflow-auto whitespace-pre-wrap rounded-md border border-line bg-sunken px-3 py-2 text-[12.5px] leading-[1.5] [overflow-wrap:anywhere]">{argumentsText}</pre>
           )}
           {waiting && <Approval tool={tool} />}
           {tool.meta.diff && <div className="mt-2"><Diff text={tool.meta.diff} /></div>}
+          {written && sessionId && <OpenWrittenPicture sessionId={sessionId} path={written} />}
           {tool.meta.image_path && (
             <a href={api.fileUrl(tool.meta.image_path)} target="_blank" rel="noreferrer" className="mt-2 block">
               <img src={api.fileUrl(tool.meta.image_path)} alt="Generated image" className="max-h-96 rounded-md border border-line" />

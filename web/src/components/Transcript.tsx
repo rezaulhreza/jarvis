@@ -1,13 +1,14 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { AlertTriangle, ArrowDown, ChevronRight, CircleHelp, FileText, Info, RotateCcw, Square, Target, Undo2, Volume2 } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ChevronRight, CircleHelp, Info, Pencil, RotateCcw, Square, Target, Undo2, Volume2 } from 'lucide-react'
 import clsx from 'clsx'
 import { compactNumber, modelName } from '../lib/format'
-import { actions, usePaneId, useStore } from '../lib/store'
+import { actions, paneBusy, usePane, usePaneId, useStore } from '../lib/store'
 import { ASK_USER, changedFiles, turnText, userText } from '../lib/turn'
 import type { AssistantEntry, Entry, Item, QuestionItem, TurnError, UserEntry } from '../lib/types'
 import { readAloud, useVoice, voiceSupport } from '../lib/voice'
 import { CopyButton, Markdown } from './Markdown'
+import { DocumentChip, FileMentions, Picture } from './Preview'
 import { ToolCard } from './ToolCard'
 
 const ERROR_TITLES: Record<string, string> = {
@@ -141,26 +142,59 @@ function Question({ item }: { item: QuestionItem }) {
   )
 }
 
-const UserMessage = memo(function UserMessage({ entry }: { entry: UserEntry }) {
-  const text = userText(entry.content)
+/** The small question before a rewind: what goes, and whether the files go back too. */
+function RewindConfirm({ question, action, files, onConfirm, onCancel }: {
+  question: string; action: string; files: boolean; onConfirm: (restore: boolean) => void; onCancel: () => void
+}) {
+  const [restore, setRestore] = useState(true)
   return (
-    <div className="flex justify-end">
+    <div role="group" aria-label={question} className="mt-1.5 rounded-md border border-line bg-surface px-3 py-2 text-[13px]"
+      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onCancel() } }}>
+      <p>{question}</p>
+      {files && (
+        <label className="mt-1.5 flex items-center gap-2 text-ink-2">
+          <input type="checkbox" checked={restore} onChange={(event) => setRestore(event.target.checked)} /> Also put back the files Jarvis changed
+        </label>
+      )}
+      <div className="mt-2 flex gap-2">
+        <button type="button" autoFocus className="btn btn-primary btn-sm" onClick={() => onConfirm(files && restore)}>{action}</button>
+        <button type="button" className="btn btn-sm" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  )
+}
+
+const UserMessage = memo(function UserMessage({ entry, filesAfter, idle }: { entry: UserEntry; filesAfter: boolean; idle: boolean }) {
+  const text = userText(entry.content)
+  const pane = usePaneId()
+  const [asking, setAsking] = useState(false)
+  const canEdit = idle && entry.messageId !== undefined
+  return (
+    <div className="group/user flex flex-col items-end">
       <div className="max-w-[min(85%,46rem)] rounded-xl rounded-br-sm bg-sunken px-3.5 py-2.5">
         {entry.content.some((block) => block.type === 'image' || block.type === 'document') && (
           <div className="mb-2 flex flex-wrap items-start gap-2">
             {entry.content.map((block, index) =>
               block.type === 'image' ? (
-                <img key={index} src={`data:${block.media_type};base64,${block.data}`} alt={block.name ?? 'Attached image'}
-                  className="max-h-48 max-w-full rounded-md border border-line" />
+                <Picture key={index} src={`data:${block.media_type};base64,${block.data}`} alt={block.name ?? 'the attached picture'} height="max-h-40" />
               ) : block.type === 'document' ? (
-                <span key={index} className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2 py-1 text-[13px]">
-                  <FileText size={14} className="text-muted" aria-hidden /> {block.name}
-                </span>
+                <DocumentChip key={index} name={block.name} text={block.text} kind={block.kind} />
               ) : null)}
           </div>
         )}
         {text && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>}
       </div>
+      {canEdit && !asking && (
+        <button type="button" className="btn btn-ghost btn-sm mt-0.5 !h-6 !px-1.5 text-[12px] text-muted opacity-0 focus-visible:opacity-100 group-hover/user:opacity-100"
+          onClick={() => setAsking(true)} title="Take this message back to change it">
+          <Pencil size={12} aria-hidden /> Edit
+        </button>
+      )}
+      {canEdit && asking && (
+        <RewindConfirm question="This removes this message and everything after it." action="Edit" files={filesAfter}
+          onCancel={() => setAsking(false)}
+          onConfirm={(restore) => { setAsking(false); void actions.rewind(entry.messageId as number, restore, 'edit', pane) }} />
+      )}
     </div>
   )
 })
@@ -243,10 +277,15 @@ function useSpokenSentence(container: RefObject<HTMLDivElement | null>, sentence
   }, [container, sentence, active, entry])
 }
 
-const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage }: { entry: AssistantEntry; isLast: boolean; canSpeak: boolean; hadImage: boolean }) {
+const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage, retryId, filesAfter, idle }: {
+  entry: AssistantEntry; isLast: boolean; canSpeak: boolean; hadImage: boolean
+  retryId: number | undefined; filesAfter: boolean; idle: boolean // the user message this answer replies to, for "Try again"
+}) {
+  const [asking, setAsking] = useState(false)
   const voice = useVoice()
   const providers = useStore((state) => state.app?.providers)
   const pane = usePaneId()
+  const sessionId = usePane((current) => current.activeId)
   const box = useRef<HTMLDivElement>(null)
   useSpokenSentence(box, voice.sentence, voice.handsFree && isLast && pane === 'main', entry)
   const running = entry.status === 'running'
@@ -260,7 +299,12 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage }: { entry: 
     <div ref={box} className="group/turn">
       <div className="space-y-2.5">
         {entry.items.map((item) =>
-          item.kind === 'text' ? <Markdown key={item.id} text={item.text} />
+          item.kind === 'text' ? (
+            <div key={item.id} className="space-y-2">
+              <Markdown text={item.text} />
+              {!running && <FileMentions sessionId={sessionId} text={item.text} />}
+            </div>
+          )
             : item.kind === 'thinking' ? <Thinking key={item.id} item={item} />
               : item.kind === 'tool' ? (item.name === ASK_USER ? null
                 : item.name === 'todo' ? <div key={item.id} className="text-[13px] text-muted">Updated the task list</div>
@@ -288,6 +332,12 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage }: { entry: 
               {voice.speakingKey === entry.key ? <Square size={13} /> : <Volume2 size={15} />}
             </button>
           )}
+          {idle && retryId !== undefined && (
+            <button type="button" className="icon-btn !h-6 !w-6" aria-label="Try again" title="Ask again for a new answer"
+              onClick={() => (isLast && !filesAfter ? void actions.rewind(retryId, true, 'again', pane) : setAsking(true))}>
+              <RotateCcw size={13} />
+            </button>
+          )}
           {canUndo && (
             <button type="button" className="btn btn-ghost btn-sm !h-6 !px-1.5 text-[12px]" onClick={() => void actions.undo(pane)}
               title="Put back the files Jarvis changed here">
@@ -297,9 +347,28 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage }: { entry: 
           <span className="ml-1 truncate">{[modelName(providers, entry.provider, entry.model), tokens > 0 ? `${compactNumber(tokens)} tokens` : ''].filter(Boolean).join(', ')}</span>
         </div>
       )}
+      {asking && retryId !== undefined && (
+        <RewindConfirm question={isLast ? 'This asks again for a new answer.' : 'This removes the messages after this answer and asks again.'}
+          action="Try again" files={filesAfter} onCancel={() => setAsking(false)}
+          onConfirm={(restore) => { setAsking(false); void actions.rewind(retryId, restore, 'again', pane) }} />
+      )}
     </div>
   )
 })
+
+/** The stored id of the user's message this answer replies to (a goal note is Jarvis's own, so it is skipped). */
+function askedBy(entries: Entry[], index: number): number | undefined {
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const entry = entries[at]
+    if (entry.role === 'user' && entry.origin !== 'goal') return entry.messageId
+  }
+  return undefined
+}
+
+/** True when an answer from here on changed files that a rewind can put back. */
+function filesFrom(entries: Entry[], index: number): boolean {
+  return entries.slice(index).some((entry) => entry.role === 'assistant' && entry.checkpoint === true)
+}
 
 /** True when the user message just before this answer had a picture. */
 function pictureBefore(entries: Entry[], index: number): boolean {
@@ -311,6 +380,7 @@ function pictureBefore(entries: Entry[], index: number): boolean {
 }
 
 export function Transcript({ entries }: { entries: Entry[] }) {
+  const idle = !usePane(paneBusy) // edit and try again wait until Jarvis is done
   const capabilities = useStore((state) => state.app?.capabilities)
   const canSpeak = voiceSupport(capabilities).speak
   const scroller = useRef<HTMLDivElement>(null)
@@ -351,8 +421,10 @@ export function Transcript({ entries }: { entries: Entry[] }) {
         <div className="mx-auto w-full max-w-[52rem] space-y-6 px-4 pb-8 pt-6 sm:px-6">
           {entries.map((entry, index) =>
             entry.role === 'user'
-              ? (entry.origin === 'goal' ? <GoalNote key={entry.key} entry={entry} /> : <UserMessage key={entry.key} entry={entry} />)
-              : <Turn key={entry.key} entry={entry} isLast={index === count - 1} canSpeak={canSpeak} hadImage={pictureBefore(entries, index)} />)}
+              ? (entry.origin === 'goal' ? <GoalNote key={entry.key} entry={entry} />
+                : <UserMessage key={entry.key} entry={entry} idle={idle} filesAfter={filesFrom(entries, index)} />)
+              : <Turn key={entry.key} entry={entry} isLast={index === count - 1} canSpeak={canSpeak} hadImage={pictureBefore(entries, index)}
+                idle={idle} retryId={askedBy(entries, index)} filesAfter={filesFrom(entries, index)} />)}
         </div>
       </div>
       {away && (

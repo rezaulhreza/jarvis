@@ -191,7 +191,7 @@ function assistantFromBlocks(message: StoredMessage): AssistantEntry {
 
 export function entriesFromMessages(messages: StoredMessage[]): Entry[] {
   return messages.map((message) =>
-    message.role === 'user' ? { role: 'user', key: `m${message.id}`, content: message.content, origin: message.meta?.origin }
+    message.role === 'user' ? { role: 'user', key: `m${message.id}`, content: message.content, origin: message.meta?.origin, messageId: message.id }
       : assistantFromBlocks(message))
 }
 

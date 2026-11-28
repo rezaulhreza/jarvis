@@ -10,6 +10,7 @@ import type { SettingsTab } from '../lib/store'
 import type { Limits, ProviderRow, UsageTotal, Workflow } from '../lib/types'
 import { Dialog } from './Dialog'
 import { WakeSetting } from './WakeWord'
+import { sampleVoice } from '../lib/voice'
 
 // One empty list while the app loads: a new array on every read would make React render again and again.
 const NO_PROVIDERS: ProviderRow[] = []
@@ -257,24 +258,34 @@ function Routing() {
 
 function Voice() {
   const sections = useStore((state) => state.app?.sections)
+  const capabilities = useStore((state) => state.app?.capabilities)
   if (!sections) return null
   const save = (section: string, key: string) => async (value: string) => {
-    await api.setSection(section, { [key]: key === 'voice' ? value || null : route(value) })
+    // "local" is the built-in voice; anything else is a speech server written as provider/model.
+    const builtIn = (key === 'stt' || key === 'tts') && value.trim().toLowerCase() === 'local'
+    await api.setSection(section, { [key]: key === 'voice' ? value || null : builtIn ? 'local' : route(value) })
     await actions.refresh()
   }
+  const builtIn = capabilities?.stt_engine === 'local' || capabilities?.tts_engine === 'local'
+  const nothing = !capabilities?.stt && !capabilities?.tts
+  const voices = capabilities?.voices ?? []
   return (
     <>
-      <Section title="Voice" intro="With nothing set, Jarvis uses the voice built into your browser.">
+      <Section title="Voice" intro={builtIn ? 'Jarvis uses its built-in voice, on this computer.'
+        : nothing ? 'To talk with Jarvis, run jarvis voice setup in a terminal. It installs a voice that runs on this computer.'
+          : 'Jarvis uses the speech server set below.'}>
         <WakeSetting />
         <Field label="Speech-to-text model" help={ROUTE_HELP.replace('ollama/llava', 'groq/whisper-large-v3')}>
-          <SavedInput value={sections.voice.stt ?? ''} placeholder="provider/model" onSave={save('voice', 'stt')} />
+          <SavedInput value={sections.voice.stt ?? ''} placeholder="local, or provider/model" onSave={save('voice', 'stt')} />
         </Field>
         <Field label="Text-to-speech model" help="Write it as provider/model.">
-          <SavedInput value={sections.voice.tts ?? ''} placeholder="provider/model" onSave={save('voice', 'tts')} />
+          <SavedInput value={sections.voice.tts ?? ''} placeholder="local, or provider/model" onSave={save('voice', 'tts')} />
         </Field>
-        <Field label="Voice name" help="The voice the speech server should use.">
-          <SavedInput value={sections.voice.voice ?? ''} placeholder="alloy" onSave={save('voice', 'voice')} />
-        </Field>
+        {voices.length ? <VoicePicker voices={voices} current={capabilities?.voice ?? voices[0]} /> : (
+          <Field label="Voice name" help="The voice the speech server should use.">
+            <SavedInput value={sections.voice.voice ?? ''} placeholder="alloy" onSave={save('voice', 'voice')} />
+          </Field>
+        )}
       </Section>
       <Section title="Images" intro="Set a model and Jarvis can make images when you ask.">
         <Field label="Image model" help="Write it as provider/model.">
@@ -282,6 +293,32 @@ function Voice() {
         </Field>
       </Section>
     </>
+  )
+}
+
+/** The built-in voices, with a short sample of the chosen one. */
+function VoicePicker({ voices, current }: { voices: string[]; current: string }) {
+  const [playing, setPlaying] = useState(false)
+  async function choose(voice: string) {
+    try {
+      await api.setSection('voice', { voice })
+      await actions.refresh()
+    } catch (error) { fail(error) }
+  }
+  async function play() {
+    setPlaying(true)
+    try { await sampleVoice(current) } catch (error) { fail(error) } finally { setPlaying(false) }
+  }
+  return (
+    <div>
+      <span className="mb-1 block text-[13.5px] font-medium">Voice</span>
+      <div className="flex gap-2">
+        <select className="field max-w-[14rem] capitalize" aria-label="Voice" value={current} onChange={(event) => void choose(event.target.value)}>
+          {voices.map((voice) => <option key={voice} value={voice}>{voice}</option>)}
+        </select>
+        <button type="button" className="btn shrink-0" disabled={playing} onClick={() => void play()}>{playing ? 'Playing' : 'Play'}</button>
+      </div>
+    </div>
   )
 }
 

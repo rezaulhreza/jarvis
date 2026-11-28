@@ -1,12 +1,64 @@
 import { useEffect, useRef, useState } from 'react'
-import { Monitor, Moon, PanelLeft, Pencil, Search, Settings, SquarePen, Sun, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, FolderPlus, Monitor, Moon, PanelLeft, Pencil, Plus, Search, Settings, SquarePen, Sun, Trash2, X } from 'lucide-react'
 import clsx from 'clsx'
-import { relativeTime } from '../lib/format'
+import { relativeTime, shortPath } from '../lib/format'
+import { isUnseen, markSeen, useSeen } from '../lib/seen'
 import { actions, useStore } from '../lib/store'
 import { useTheme } from '../lib/theme'
-import type { Session } from '../lib/types'
+import type { Project, Session } from '../lib/types'
 
-function Row({ session, active, busy }: { session: Session; active: boolean; busy: boolean }) {
+// The chat list, grouped like a desktop app: one group per project, and "This computer" for chats
+// started outside a project. A chat's side chat sits under it.
+
+const FOLD_KEY = 'jarvis.folded'
+const OPEN_GROUPS = 3 // groups after the most recent few start folded
+const FIRST_CHATS = 8 // a long group shows this many chats until the user asks for the rest
+const COMPUTER = '' // the group key of chats outside a project
+
+function readFolded(): Record<string, boolean> {
+  try { return JSON.parse(localStorage.getItem(FOLD_KEY) ?? '{}') as Record<string, boolean> } catch { return {} }
+}
+
+interface Group { key: string; name: string; project: Project | null; sessions: Session[]; recent: number }
+
+/**
+ * Put the chats in groups: the projects, most recently used first, then "This computer".
+ * "This computer" holds the chats started without a project, in the folder Jarvis itself runs in.
+ */
+function groupsOf(sessions: Session[], projects: Project[], searching: boolean, home: string | null): Group[] {
+  const byPath = new Map(projects.filter((project) => project.path !== home).map((project) => [project.path, project]))
+  const groups = new Map<string, Group>()
+  const group = (key: string): Group => {
+    let found = groups.get(key)
+    if (!found) {
+      const project = byPath.get(key) ?? null
+      found = { key, name: project?.name ?? 'This computer', project, sessions: [], recent: project?.last_used ?? 0 }
+      groups.set(key, found)
+    }
+    return found
+  }
+  if (!searching) for (const path of byPath.keys()) group(path) // a project with no chats yet still shows
+  for (const session of sessions) {
+    const target = group(session.cwd && byPath.has(session.cwd) ? session.cwd : COMPUTER)
+    target.sessions.push(session)
+    target.recent = Math.max(target.recent, session.updated_at)
+  }
+  const computer = groups.get(COMPUTER)
+  const rest = [...groups.values()].filter((item) => item.key !== COMPUTER).sort((a, b) => b.recent - a.recent)
+  return computer ? [...rest, computer] : rest
+}
+
+/** The dot at the end of a row: quiet while Jarvis works, clear when there is news the user has not opened. */
+function Dot({ busy, unseen }: { busy: boolean; unseen: boolean }) {
+  if (busy) return <span className="pulse h-1.5 w-1.5 shrink-0 rounded-full bg-muted" role="img" aria-label="Working" />
+  if (unseen) return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" role="img" aria-label="New" />
+  return null
+}
+
+function Row({ session, active, busy, unseen, side, depth = 0 }: {
+  session: Session; active: boolean; busy: boolean; unseen: boolean; side?: React.ReactNode; depth?: number
+}) {
+  const [childrenOpen, setChildrenOpen] = useState(true)
   const [mode, setMode] = useState<'view' | 'rename' | 'delete'>('view')
   const [title, setTitle] = useState(session.title)
   const field = useRef<HTMLInputElement>(null)
@@ -21,7 +73,7 @@ function Row({ session, active, busy }: { session: Session; active: boolean; bus
 
   if (mode === 'rename') {
     return (
-      <li className="px-2 py-0.5">
+      <li className="px-2 py-0.5" style={{ paddingLeft: 8 + depth * 16 }}>
         <input ref={field} className="field !h-8 !text-[13.5px]" value={title} aria-label="Chat title"
           onChange={(event) => setTitle(event.target.value)} onBlur={saveTitle}
           onKeyDown={(event) => {
@@ -41,42 +93,139 @@ function Row({ session, active, busy }: { session: Session; active: boolean; bus
     )
   }
   return (
-    <li className="group relative px-2">
-      <button type="button" onClick={() => void actions.open(session.id)} aria-current={active ? 'page' : undefined}
-        className={clsx('flex w-full items-center gap-2 rounded-md py-1.5 pl-2.5 pr-2 text-left text-[13.5px]',
-          active ? 'bg-accent-soft font-medium' : 'hover:bg-sunken')}>
-        {busy && <span className="pulse h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-label="Working" />}
-        <span className="min-w-0 flex-1 truncate">{session.title}</span>
-        <span className="shrink-0 text-[11.5px] text-muted group-focus-within:invisible group-hover:invisible">{relativeTime(session.updated_at)}</span>
-      </button>
-      <div className="absolute right-3 top-1/2 hidden -translate-y-1/2 gap-0.5 group-focus-within:flex group-hover:flex">
-        <button type="button" className="icon-btn !h-6 !w-6 bg-surface" aria-label={`Rename ${session.title}`} title="Rename"
-          onClick={() => { setTitle(session.title); setMode('rename') }}><Pencil size={13} /></button>
-        <button type="button" className="icon-btn !h-6 !w-6 bg-surface" aria-label={`Delete ${session.title}`} title="Delete"
-          onClick={() => setMode('delete')}><Trash2 size={13} /></button>
+    <li>
+      <div className="group relative px-2" style={{ paddingLeft: 8 + depth * 16 }}>
+        <button type="button" onClick={() => void (depth ? actions.openSide(session.id) : actions.open(session.id))} aria-current={active ? 'page' : undefined}
+          className={clsx('flex w-full items-center gap-2 rounded-md py-1.5 pl-2.5 pr-2 text-left text-[13.5px]',
+            active ? 'bg-accent-soft font-medium' : 'hover:bg-sunken', depth > 0 && !active && 'text-ink-2')}>
+          <span className="min-w-0 flex-1 truncate">{session.title}</span>
+          <span className="flex shrink-0 items-center group-focus-within:invisible group-hover:invisible">
+            {busy || unseen ? <Dot busy={busy} unseen={unseen} /> : <span className="text-[11.5px] text-muted">{relativeTime(session.updated_at)}</span>}
+          </span>
+        </button>
+        <div className="absolute right-3 top-1/2 hidden -translate-y-1/2 gap-0.5 group-focus-within:flex group-hover:flex">
+          {side && (
+            <button type="button" className="icon-btn !h-6 !w-6 bg-surface" aria-expanded={childrenOpen}
+              aria-label={childrenOpen ? 'Hide the side chat' : 'Show the side chat'} onClick={() => setChildrenOpen(!childrenOpen)}>
+              {childrenOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+          )}
+          <button type="button" className="icon-btn !h-6 !w-6 bg-surface" aria-label={`Rename ${session.title}`} title="Rename"
+            onClick={() => { setTitle(session.title); setMode('rename') }}><Pencil size={13} /></button>
+          <button type="button" className="icon-btn !h-6 !w-6 bg-surface" aria-label={`Delete ${session.title}`} title="Delete"
+            onClick={() => setMode('delete')}><Trash2 size={13} /></button>
+        </div>
       </div>
+      {side && childrenOpen && <ul>{side}</ul>}
     </li>
+  )
+}
+
+/** A chat and, under it, its side chat. */
+function ChatItem({ session }: { session: Session }) {
+  const sideId = session.side ?? null
+  const side = useStore((state) => (sideId ? state.known[sideId] : undefined))
+  const mainId = useStore((state) => state.main.activeId)
+  const sideActive = useStore((state) => state.side?.activeId)
+  const busy = useStore((state) => state.busy)
+  useSeen()
+  useEffect(() => { if (sideId) void actions.loadSide(sideId) }, [sideId])
+  const sideRow = side ? (
+    <Row key={side.id} session={side} depth={1} active={side.id === sideActive} busy={Boolean(busy[side.id])}
+      unseen={side.id !== sideActive && !busy[side.id] && isUnseen(side.id, side.updated_at)} />
+  ) : undefined
+  return (
+    <Row session={session} active={session.id === mainId} busy={Boolean(busy[session.id])} side={sideRow}
+      unseen={session.id !== mainId && !busy[session.id] && isUnseen(session.id, session.updated_at)} />
+  )
+}
+
+/** The chats of one group: the first few, and the rest on request. The open chat always shows. */
+function GroupChats({ group }: { group: Group }) {
+  const [all, setAll] = useState(false)
+  const activeId = useStore((state) => state.main.activeId)
+  const shown = all ? group.sessions : group.sessions.filter((session, index) => index < FIRST_CHATS || session.id === activeId)
+  const hidden = group.sessions.length - shown.length
+  return (
+    <ul className="space-y-px pt-0.5">
+      {shown.map((session) => <ChatItem key={session.id} session={session} />)}
+      {!group.sessions.length && <li className="px-4 py-1 text-[12.5px] text-muted">No chats yet.</li>}
+      {hidden > 0 && (
+        <li className="px-2">
+          <button type="button" className="w-full rounded-md py-1 pl-2.5 text-left text-[12.5px] text-muted hover:bg-sunken hover:text-ink" onClick={() => setAll(true)}>
+            Show {hidden} more
+          </button>
+        </li>
+      )}
+    </ul>
+  )
+}
+
+function GroupHeading({ group, open, onToggle }: { group: Group; open: boolean; onToggle: () => void }) {
+  const missing = group.project ? !group.project.exists : false
+  return (
+    <div className="group/heading flex items-center gap-1 pl-4 pr-2 pt-3">
+      <button type="button" aria-expanded={open} onClick={onToggle} title={group.project ? shortPath(group.project.path) : 'Chats outside a project'}
+        className="flex min-w-0 items-center gap-1 rounded py-0.5 text-[12.5px] font-medium text-muted hover:text-ink">
+        <span className="truncate">{group.name}</span>
+        {open ? <ChevronDown size={13} className="shrink-0" aria-hidden /> : <ChevronRight size={13} className="shrink-0" aria-hidden />}
+      </button>
+      {missing && <span className="shrink-0 text-[11.5px] text-warn">Folder not found</span>}
+      <span className="flex-1" />
+      {missing && group.project ? (
+        <button type="button" className="icon-btn !h-6 !w-6" aria-label={`Remove ${group.name} from the list`} title="Remove from the list"
+          onClick={() => void actions.removeProject(group.project!.path)}><X size={13} /></button>
+      ) : (
+        <button type="button" className="icon-btn !h-6 !w-6 opacity-0 focus-visible:opacity-100 group-hover/heading:opacity-100 max-md:opacity-100"
+          aria-label={`New chat in ${group.name}`} title={`New chat in ${group.name}`}
+          onClick={() => actions.startChatIn(group.project?.path ?? null)}><Plus size={14} /></button>
+      )}
+    </div>
   )
 }
 
 export function Sidebar() {
   const sessions = useStore((state) => state.found ?? state.sessions)
-  const activeId = useStore((state) => state.main.activeId)
-  const busy = useStore((state) => state.busy)
+  const searching = useStore((state) => state.found !== null)
+  const projects = useStore((state) => state.projects)
+  const activeCwd = useStore((state) => (state.main.activeId ? state.known[state.main.activeId]?.cwd ?? null : null))
   const online = useStore((state) => state.online)
   const offline = useStore((state) => state.offline)
   const version = useStore((state) => state.app?.version)
-  const scope = useStore((state) => state.scope)
-  const projectName = useStore((state) => (state.project ? state.projects.find((item) => item.path === state.project)?.name ?? state.project.split(/[\\/]/).pop() ?? null : null))
+  const home = useStore((state) => state.app?.cwd ?? null)
   const [query, setQuery] = useState('')
+  const [folded, setFolded] = useState(readFolded)
   const [theme, cycleTheme] = useTheme()
   const timer = useRef(0)
+
+  // What is open now counts as seen.
+  // A text key, not a new array: a selector must return the same value while nothing changed.
+  const shownKey = useStore((state) => [state.main.activeId, state.side?.activeId]
+    .map((id) => (id && state.known[id] ? `${id}@${state.known[id].updated_at}` : '')).join(' '))
+  useEffect(() => {
+    for (const part of shownKey.split(' ')) {
+      const [id, at] = part.split('@')
+      if (id && at) markSeen(id, Number(at))
+    }
+  }, [shownKey])
 
   function search(value: string) {
     setQuery(value)
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => void actions.loadSessions(value), 180)
   }
+
+  function toggle(key: string, open: boolean) {
+    const next = { ...folded, [key]: open }
+    setFolded(next)
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify(next)) } catch { /* storage is blocked */ }
+  }
+
+  const groups = groupsOf(sessions, projects, searching, home)
+  const projectIndex = (group: Group) => groups.filter((item) => item.key !== COMPUTER).indexOf(group)
+  // Open: what the user chose; else the group of the open chat, "This computer" and the most recent few.
+  const isOpen = (group: Group) => searching || (group.key in folded ? !folded[group.key]
+    : group.key === COMPUTER || (activeCwd !== null && group.key === activeCwd) || projectIndex(group) < OPEN_GROUPS)
 
   const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : Monitor
   const themeLabel = theme === 'system' ? 'Theme follows the system' : theme === 'light' ? 'Light theme' : 'Dark theme'
@@ -91,32 +240,34 @@ export function Sidebar() {
           </svg>
           Jarvis
         </span>
-        <button type="button" className="icon-btn" onClick={() => actions.newChat()} aria-label="New chat" title="New chat (Ctrl+Shift+O)"><SquarePen size={16} /></button>
+        <button type="button" className="icon-btn" onClick={() => actions.startChatIn(null)} aria-label="New chat" title="New chat (Ctrl+Shift+O)"><SquarePen size={16} /></button>
         <button type="button" className="icon-btn max-md:hidden" onClick={() => actions.toggleChatList()} aria-label="Hide the chat list" title="Hide the chat list (Ctrl+B)"><PanelLeft size={17} /></button>
       </div>
-      <div className="relative shrink-0 px-2 pb-2">
+      <div className="relative shrink-0 px-2">
         <Search size={14} className="pointer-events-none absolute left-[18px] top-[10px] text-muted" aria-hidden />
         <input className="field !h-8 !pl-8 !text-[13.5px]" placeholder="Search chats" aria-label="Search chats"
           value={query} onChange={(event) => search(event.target.value)} />
       </div>
-      {projectName && (
-        <div className="flex shrink-0 gap-1 px-2 pb-2" role="group" aria-label="Which chats to show">
-          {(['project', 'all'] as const).map((value) => (
-            <button key={value} type="button" aria-pressed={scope === value} onClick={() => actions.setScope(value)}
-              className={clsx('min-w-0 truncate rounded-md px-2 py-1 text-[12.5px]', scope === value ? 'bg-sunken font-medium text-ink' : 'text-muted hover:text-ink')}>
-              {value === 'project' ? projectName : 'All chats'}
-            </button>
-          ))}
-        </div>
-      )}
-      <ul className="min-h-0 flex-1 space-y-px overflow-y-auto pb-2">
-        {sessions.map((session) => (
-          <Row key={session.id} session={session} active={session.id === activeId} busy={Boolean(busy[session.id])} />
-        ))}
-        {!sessions.length && (
-          <li className="px-4 py-3 text-[13.5px] text-muted">{query ? 'No chat matches.' : projectName && scope === 'project' ? 'No chats in this project yet.' : 'Your chats appear here.'}</li>
+      <div className="shrink-0 px-2 pt-1">
+        <button type="button" onClick={() => void actions.chooseFolder()}
+          className="flex w-full items-center gap-2 rounded-md py-1.5 pl-2.5 pr-2 text-left text-[13.5px] text-ink-2 hover:bg-sunken">
+          <FolderPlus size={15} className="text-muted" aria-hidden /> Open project
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+        {groups.map((group) => {
+          const open = isOpen(group)
+          return (
+            <section key={group.key || 'computer'} aria-label={group.name}>
+              <GroupHeading group={group} open={open} onToggle={() => toggle(group.key, open)} />
+              {open && <GroupChats group={group} />}
+            </section>
+          )
+        })}
+        {!groups.length && (
+          <p className="px-4 py-3 text-[13.5px] text-muted">{query ? 'No chat matches.' : 'Your chats appear here.'}</p>
         )}
-      </ul>
+      </div>
       <div className="chrome flex h-11 shrink-0 items-center gap-1 border-t border-line px-2">
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => actions.openSettings('models')} title="Settings (Ctrl+,)">
           <Settings size={14} aria-hidden /> Settings

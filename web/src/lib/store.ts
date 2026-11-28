@@ -36,7 +36,6 @@ export interface State {
   known: Record<string, Session> // every chat seen, by id: side chats and chats outside the list too
   projects: Project[] // folders opened as projects, most recent first
   project: string | null // the open project's folder: new chats start there
-  scope: 'project' | 'all' // the chat list shows the open project's chats, or every chat
   folderPicker: boolean // the folder browser is open
   query: string
   main: Pane
@@ -69,7 +68,7 @@ function writeText(key: string, value: string | null): void {
 const emptyPane = (): Pane => ({ activeId: null, entries: [], loading: false, context: null, route: { provider: null, model: null }, queue: [], todos: [] })
 
 const initial: State = {
-  app: null, loadError: null, online: false, offline: false, limits: {}, workflows: [], sessions: [], found: null, known: {}, projects: [], project: readText('jarvis.project'), scope: readText('jarvis.scope') === 'all' ? 'all' : 'project', folderPicker: false, query: '', main: emptyPane(), side: null,
+  app: null, loadError: null, online: false, offline: false, limits: {}, workflows: [], sessions: [], found: null, known: {}, projects: [], project: readText('jarvis.project'), folderPicker: false, query: '', main: emptyPane(), side: null,
   busy: {}, effort: null, mode: 'auto', toast: null, settings: null, modelPicker: null, sidebar: false,
   sidebarHidden: readFlag('jarvis.sidebarHidden'),
 }
@@ -163,6 +162,14 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
     // so parts that were already saved (before a steering message) are not shown twice.
     const at = entries.findIndex((entry) => entry.key === `m${event.message_id}`)
     if (at !== -1) entries = entries.slice(0, at + 1)
+    else {
+      // The message just sent learns its stored id, so it can be edited later.
+      const last = entries[entries.length - 1]
+      const user = last?.role === 'user' ? last : entries[entries.length - 2]
+      if (user?.role === 'user' && user.messageId === undefined && typeof event.message_id === 'number') {
+        entries = entries.map((entry) => (entry === user ? { ...user, messageId: event.message_id as number } : entry))
+      }
+    }
   }
   if (event.type === 'turn.steer') {
     // A message the user sent during the turn: the answer so far ends, the message follows, the turn goes on.
@@ -206,17 +213,13 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
   setPane(id, patch)
 }
 
-/** The project the chat list shows, or null for every chat. */
-const listedProject = (): string | null => (state.project && state.scope === 'project' ? state.project : null)
-
 /**
- * Add or replace a chat. The list only takes chats it would show: no side chats, and only the open
- * project's chats while the list shows one project. Search results only get an update.
+ * Add or replace a chat. Side chats are not in the list: the sidebar shows them under their chat,
+ * from `known`. Search results only get an update.
  */
 function upsertSession(session: Session): void {
   set({ known: { ...state.known, [session.id]: session } })
-  const project = listedProject()
-  if (!session.side_of && (!project || session.cwd === project)) {
+  if (!session.side_of) {
     const others = state.sessions.filter((item) => item.id !== session.id)
     set({ sessions: [session, ...others].sort((a, b) => b.updated_at - a.updated_at) })
   }
@@ -250,6 +253,12 @@ function addNotice(paneId: PaneId, level: string, text: string, undone = false):
     entries.push({ role: 'assistant', key: `notice${sequence}`, items: [notice], status: 'end' })
   }
   setPane(paneId, { entries })
+}
+
+// The message box of each pane takes a message back to edit (after a rewind).
+const draftTargets: Record<PaneId, ((text: string, attachments: Block[]) => void) | null> = { main: null, side: null }
+export function setDraftTarget(paneId: PaneId, target: ((text: string, attachments: Block[]) => void) | null): void {
+  draftTargets[paneId] = target
 }
 
 const paneIds = (): PaneId[] => (state.side ? ['main', 'side'] : ['main'])
@@ -421,9 +430,8 @@ export const actions = {
   async loadSessions(query: string): Promise<void> {
     set(query ? { query } : { query, found: null })
     try {
-      const project = listedProject()
-      const { sessions } = await api.sessions(query, project)
-      if (state.query !== query || listedProject() !== project) return // a newer request is on its way
+      const { sessions } = await api.sessions(query)
+      if (state.query !== query) return // a newer search is on its way
       rememberSessions(sessions)
       const busy = { ...state.busy }
       for (const session of sessions) {
@@ -588,11 +596,27 @@ export const actions = {
 
   closeFolderPicker(): void { set({ folderPicker: false }) },
 
-  /** Show the open project's chats, or every chat. */
-  setScope(scope: 'project' | 'all'): void {
-    set({ scope })
-    writeText('jarvis.scope', scope)
-    void actions.loadSessions(state.query)
+  /** Start a new chat in a folder from the list, or with no project (null). */
+  startChatIn(path: string | null): void {
+    set({ project: path })
+    writeText('jarvis.project', path)
+    actions.newChat()
+  },
+
+  /** Show a side chat in the pane beside the main chat. */
+  async openSide(id: string): Promise<void> {
+    if (state.side?.activeId === id) return
+    set({ side: { ...emptyPane(), activeId: id, loading: true }, sidebar: false })
+    await actions.open(id, true, 'side')
+  },
+
+  /** Fetch the row of a side chat, which the chat list leaves out. */
+  async loadSide(id: string): Promise<void> {
+    if (state.known[id]) return
+    try {
+      const { session } = await api.session(id)
+      set({ known: { ...state.known, [session.id]: session } })
+    } catch { /* it was deleted; the parent row shows no side chat */ }
   },
 
   sendQueued(paneId: PaneId = 'main'): void {
@@ -652,6 +676,25 @@ export const actions = {
       set({ sessions: state.sessions.filter((item) => item.id !== id), found: state.found && state.found.filter((item) => item.id !== id), known })
       if (state.side && (state.side.activeId === id || state.side.activeId === side)) actions.closeSide()
       if (state.main.activeId === id) actions.newChat()
+    } catch (error) { fail(error) }
+  },
+
+  /**
+   * Go back to just before one of the user's messages. "edit" puts the message back in the box;
+   * "again" sends it again unchanged. The server's message shows as a notice.
+   */
+  async rewind(messageId: number, restoreFiles: boolean, then: 'edit' | 'again', paneId: PaneId = 'main'): Promise<void> {
+    const pane = state[paneId]
+    if (!pane?.activeId) return
+    if (paneBusy(pane, state)) return toast('Wait for Jarvis to finish, or stop it first.')
+    const activeId = pane.activeId
+    try {
+      const result = await api.rewind(activeId, messageId, restoreFiles)
+      await actions.open(activeId, true, paneId)
+      if (state[paneId]?.activeId !== activeId) return
+      addNotice(paneId, 'info', result.message)
+      if (then === 'again') actions.send(result.content, paneId)
+      else draftTargets[paneId]?.(result.text, result.content.filter((block) => block.type !== 'text'))
     } catch (error) { fail(error) }
   },
 

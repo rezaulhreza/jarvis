@@ -1,4 +1,4 @@
-import type { AppState, Block, ChatSettings, FolderList, Limits, ModelRow, Project, ProviderRow, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
+import type { AppState, Block, ChatSettings, FolderList, Limits, ModelRow, Project, ProviderRow, RewindResult, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
 
 export interface Skill { name: string; description: string; body: string; own: boolean }
 
@@ -74,6 +74,8 @@ export const api = {
   session: (id: string) => request<{ session: Session; messages: StoredMessage[] }>(`/api/sessions/${id}`),
   renameSession: (id: string, title: string) => request<Session>(`/api/sessions/${id}`, json('PATCH', { title })),
   deleteSession: (id: string) => request<{ ok: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
+  rewind: (id: string, messageId: number, restoreFiles: boolean) =>
+    request<RewindResult>(`/api/sessions/${id}/rewind`, json('POST', { message_id: messageId, restore_files: restoreFiles })),
   undo: (id: string) => request<UndoResult>(`/api/sessions/${id}/undo`, { method: 'POST' }),
   compact: (id: string) => request<{ message: string }>(`/api/sessions/${id}/compact`, { method: 'POST' }),
   createSession: (cwd: string | null = null) => request<Session>('/api/sessions', json('POST', cwd ? { cwd } : {})),
@@ -124,13 +126,20 @@ export const api = {
     form.append('file', audio, filename)
     return request<{ text: string }>('/api/voice/transcribe', { method: 'POST', body: form })
   },
-  speak: async (text: string, signal?: AbortSignal): Promise<Blob> => {
-    const response = await fetch('/api/voice/speak', { ...json('POST', { text }), signal })
+  /** The spoken text as a response whose body may still be streaming (a WAV from the built-in voice). */
+  speak: async (text: string, signal?: AbortSignal, voice?: string): Promise<Response> => {
+    let response: Response
+    try {
+      response = await fetch('/api/voice/speak', { ...json('POST', voice ? { text, voice } : { text }), signal })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      throw new ApiError('Jarvis is not reachable. Is the server running?', 0)
+    }
     if (!response.ok) {
       const body = await response.json().catch(() => ({}))
       throw new ApiError(typeof body.detail === 'string' ? body.detail : 'Text-to-speech failed.', response.status)
     }
-    return response.blob()
+    return response
   },
   fileUrl: (path: string) => `/api/files?path=${encodeURIComponent(path)}`,
 }

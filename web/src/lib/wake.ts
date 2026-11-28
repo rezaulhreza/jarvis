@@ -8,8 +8,8 @@
 import { useSyncExternalStore } from 'react'
 import { getVoiceState, onVoiceChange, toggleHandsFree } from './voice'
 
-export const WAKE_WORD = 'jarvis'
-const PHRASES = [WAKE_WORD, `hey ${WAKE_WORD}`, `hi ${WAKE_WORD}`, `ok ${WAKE_WORD}`, `okay ${WAKE_WORD}`]
+/** The word when the settings name none. The user's own word comes from the voice settings. */
+export const DEFAULT_WAKE_WORD = 'jarvis'
 const STORAGE_KEY = 'jarvis.wakeWord'
 
 /** "yes": ready on this computer; "download": the browser must fetch its speech model first; "no": not offered. */
@@ -20,6 +20,7 @@ export interface WakeState {
   enabled: boolean // the user's setting, remembered in this browser
   waiting: boolean // the recogniser runs now, waiting for the word
   error: string | null
+  word: string // the wake word, as the user wrote it
 }
 
 interface LocalRecognition {
@@ -45,7 +46,7 @@ function readEnabled(): boolean {
   try { return localStorage.getItem(STORAGE_KEY) === '1' } catch { return false }
 }
 
-let state: WakeState = { support: 'checking', enabled: readEnabled(), waiting: false, error: null }
+let state: WakeState = { support: 'checking', enabled: readEnabled(), waiting: false, error: null, word: DEFAULT_WAKE_WORD }
 const listeners = new Set<() => void>()
 function set(patch: Partial<WakeState>): void {
   state = { ...state, ...patch }
@@ -116,9 +117,18 @@ function stopWaiting(): void {
   if (state.waiting) set({ waiting: false })
 }
 
+/** Use the wake word from the settings (null for the default). */
+export function setWakeWord(word: string | null | undefined): void {
+  const clean = (word ?? '').trim() || DEFAULT_WAKE_WORD
+  if (clean !== state.word) set({ word: clean })
+}
+
 function heard(text: string): boolean {
-  const words = text.toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim()
-  return PHRASES.some((phrase) => words.includes(phrase))
+  const normal = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
+  const word = normal(state.word)
+  const words = ` ${normal(text)} `
+  // The word on its own, or after a greeting ("hey jarvis"), as the old wake word worked.
+  return Boolean(word) && [word, `hey ${word}`, `hi ${word}`, `ok ${word}`, `okay ${word}`].some((phrase) => words.includes(` ${phrase} `))
 }
 
 function startWaiting(): void {

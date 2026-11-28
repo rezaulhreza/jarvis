@@ -25,7 +25,9 @@ export interface ToolMeta {
 }
 
 export interface TurnError { kind: string; message: string; hint?: string; status?: number | null }
-export interface Usage { input: number; output: number; cache_read: number; cache_write: number; cost_usd: number }
+/** How a turn is paid for (llm/pricing.py): a local runtime, a subscription, an API with a known price, or not known. */
+export type Billing = 'free' | 'subscription' | 'metered' | 'unknown'
+export interface Usage { input: number; output: number; cache_read: number; cache_write: number; cost_usd: number | null; billing?: Billing | null }
 export interface Context { used?: number; window?: number | null }
 
 export interface StoredMessage {
@@ -51,6 +53,7 @@ export interface Session {
   todos?: Todo[]
   side_of?: string | null // on a side chat: the chat it was copied from
   side?: string | null // on a chat: its one side chat
+  totals?: Usage | null // tokens and cost of the whole chat so far; null before the first answer
 }
 
 /** A folder opened as a project. New chats in it work in that folder. */
@@ -98,6 +101,18 @@ export interface ChatSettings {
   vision: string | null
 }
 
+/** What the server can do now. The engines say what does the work: the built-in voice, a speech server, or nothing. */
+export interface Capabilities {
+  stt: boolean
+  tts: boolean
+  image: boolean
+  stt_engine?: 'local' | 'server' | null
+  tts_engine?: 'local' | 'server' | null
+  speech_type?: string | null // the audio /api/voice/speak sends: audio/wav or audio/mpeg
+  voices?: string[] // the built-in voices, when the built-in voice speaks
+  voice?: string | null
+}
+
 export interface AppState {
   version: string
   cwd: string
@@ -106,9 +121,9 @@ export interface AppState {
   personas: string[]
   modes: string[]
   efforts: string[]
-  capabilities: { stt: boolean; tts: boolean; image: boolean }
+  capabilities: Capabilities
   sections: {
-    voice: { stt?: string | null; tts?: string | null; voice?: string | null }
+    voice: { stt?: string | null; tts?: string | null; voice?: string | null; wake_word?: string | null }
     media: { image?: string | null }
     knowledge: { embeddings?: string | null }
     web: { searxng_url?: string | null; firecrawl_url?: string | null; firecrawl_api_key?: boolean }
@@ -157,7 +172,7 @@ export interface QueueItem { id: number; content: Block[]; steering: boolean }
 /** Who wrote a user message: the user, or Jarvis itself when a goal is not met yet. */
 export type MessageOrigin = 'user' | 'goal'
 
-export interface UserEntry { role: 'user'; key: string; content: Block[]; origin?: MessageOrigin }
+export interface UserEntry { role: 'user'; key: string; content: Block[]; origin?: MessageOrigin; messageId?: number }
 
 export interface AssistantEntry {
   role: 'assistant'
@@ -180,6 +195,9 @@ export interface UsageTotal {
   provider: string; label: string; model: string; turns: number
   input: number; output: number; cache_read: number; cache_write: number; cost_usd: number
 }
+
+/** The answer of POST /api/sessions/{id}/rewind: the message handed back to edit. */
+export interface RewindResult { text: string; content: Block[]; removed: number; files: UndoResult | null; message: string }
 
 /** The answer of POST /api/sessions/{id}/undo. */
 export interface UndoResult { restored: string[]; deleted: string[]; skipped: { path: string; reason: string }[]; message: string }

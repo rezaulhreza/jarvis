@@ -2,13 +2,17 @@
 //
 // In:  the microphone is watched by an energy detector, so recording ends when the
 //      person stops talking. The audio goes to the server's speech-to-text model
-//      when one is set, else to the browser's own recognition.
+//      (the built-in voice or a speech server). There is no browser speech service: with no
+//      speech-to-text set up, the microphone says how to set it up.
 // Out: the reply is spoken sentence by sentence while its text is still streaming.
 //      Talking over Jarvis stops the speech (barge-in).
 // Voice mode (hands-free) also exposes the live signal, so the screen can show it.
 
 import { useSyncExternalStore } from 'react'
 import { api, ApiError } from './api'
+import { playWavStream } from './wavStream'
+import type { Playback } from './wavStream'
+import type { Capabilities } from './types'
 import { captureFrame } from './camera'
 import { actions, getState, onTurnEvent, selectBusy } from './store'
 
@@ -31,29 +35,15 @@ export interface VoiceState {
   demo: VoiceView | null // development only: synthetic signal, see startDemo
 }
 
-interface RecognitionResult { isFinal: boolean; 0: { transcript: string } }
-interface Recognition {
-  lang: string; continuous: boolean; interimResults: boolean
-  onresult: ((event: { resultIndex: number; results: ArrayLike<RecognitionResult> }) => void) | null
-  onerror: ((event: { error: string }) => void) | null
-  onend: (() => void) | null
-  start(): void; stop(): void; abort(): void
-}
-
-const recognitionClass = (): (new () => Recognition) | null => {
-  const scope = window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition }
-  return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null
-}
-
 const canRecord = () => Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== 'undefined'
 const canSynthesise = () => 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
 
-export function voiceSupport(capabilities: { stt: boolean; tts: boolean } | undefined) {
+export function voiceSupport(capabilities: Capabilities | undefined) {
   const serverStt = Boolean(capabilities?.stt) && canRecord()
-  // Some embedded web views have no microphone API at all. Then there is nothing to offer, so no button.
-  const hasMicrophone = Boolean(navigator.mediaDevices?.getUserMedia)
+  // Some embedded web views cannot record at all. Then there is nothing to offer, so no button.
+  // Without speech-to-text set up the button stays: pressing it says how to set it up.
   return {
-    listen: hasMicrophone && (serverStt || recognitionClass() !== null),
+    listen: canRecord(),
     speak: Boolean(capabilities?.tts) || canSynthesise(),
     serverStt,
     serverTts: Boolean(capabilities?.tts),
@@ -96,11 +86,11 @@ export function voiceView(current: VoiceState, busy: boolean): VoiceView {
   return current.muted ? 'muted' : 'listening'
 }
 
-let capabilities: { stt: boolean; tts: boolean } | undefined
+let capabilities: Capabilities | undefined
 let onTranscript: (text: string) => void = () => {}
 
 /** Called by the composer: where a push-to-talk transcript goes, and what the server can do. */
-export function configureVoice(current: { stt: boolean; tts: boolean } | undefined, handler: (text: string) => void): void {
+export function configureVoice(current: Capabilities | undefined, handler: (text: string) => void): void {
   capabilities = current
   onTranscript = handler
 }
@@ -125,6 +115,7 @@ class Speaker {
   private chain: Promise<void> = Promise.resolve()
   private abort: AbortController | null = null
   private audio: HTMLAudioElement | null = null
+  private stream: Playback | null = null
   private flushed = true
   skipTurn = false // the person spoke as the answer began; the rest of this answer is not read
   playing: 'audio' | 'synth' | null = null
@@ -177,6 +168,8 @@ class Speaker {
     this.abort = null
     this.audio?.pause()
     this.audio = null
+    this.stream?.stop()
+    this.stream = null
     this.playing = null
     if (canSynthesise()) window.speechSynthesis.cancel()
     this.chain = Promise.resolve()
@@ -219,11 +212,16 @@ class Speaker {
         return null
       })
       this.chain = this.chain.then(async () => {
-        const blob = await audio
-        if (blob && generation === this.generation && this.begin(text, 'audio')) await this.play(blob)
+        const response = await audio
+        if (response && generation === this.generation && this.begin(text, 'audio')) {
+          // The built-in voice streams a WAV: it plays as it arrives. Other speech comes as one file.
+          if ((response.headers.get('content-type') ?? '').includes('wav') && response.body) await this.playStream(response)
+          else await this.play(await response.blob().catch(() => new Blob()))
+        }
         done()
       })
     } else if (canSynthesise()) {
+      // Only when the server has no speech: the browser's own voice.
       const utterance = new SpeechSynthesisUtterance(text)
       utterance.onstart = () => { if (generation === this.generation) this.begin(text, 'synth') }
       utterance.onend = done
@@ -232,6 +230,14 @@ class Speaker {
     } else {
       done()
     }
+  }
+
+  private async playStream(response: Response): Promise<void> {
+    const output = outputFor()
+    if (!output) return
+    this.stream = playWavStream(response, output.context, output.destination)
+    await this.stream.done
+    this.stream = null
   }
 
   private play(blob: Blob): Promise<void> {
@@ -270,7 +276,6 @@ let analyser: AnalyserNode | null = null
 let monitor = 0
 let recorder: MediaRecorder | null = null
 let chunks: Blob[] = []
-let recognition: Recognition | null = null
 let noiseFloor = 0.01
 let loudTicks = 0
 let silentSince = 0
@@ -304,17 +309,33 @@ function level(): number {
 let playbackContext: AudioContext | null = null
 let playbackAnalyser: AnalyserNode | null = null
 
+function analyserFor(context: AudioContext): AnalyserNode {
+  if (!playbackAnalyser) {
+    playbackAnalyser = context.createAnalyser()
+    playbackAnalyser.fftSize = 1024
+    playbackAnalyser.connect(context.destination)
+  }
+  return playbackAnalyser
+}
+
 function routeToAnalyser(audio: HTMLAudioElement): void {
   // A suspended context would play nothing, so then the audio plays the normal way.
   if (!state.handsFree || !playbackContext || playbackContext.state !== 'running') return
   try {
-    if (!playbackAnalyser) {
-      playbackAnalyser = playbackContext.createAnalyser()
-      playbackAnalyser.fftSize = 1024
-      playbackAnalyser.connect(playbackContext.destination)
-    }
-    playbackContext.createMediaElementSource(audio).connect(playbackAnalyser)
+    playbackContext.createMediaElementSource(audio).connect(analyserFor(playbackContext))
   } catch { /* the audio plays without the analyser */ }
+}
+
+// Reading aloud outside voice mode streams through a context of its own, made on the first click.
+let readContext: AudioContext | null = null
+
+/** Where streamed speech goes: through the analyser in voice mode, so the screen follows the voice. */
+function outputFor(): { context: AudioContext; destination: AudioNode } | null {
+  if (state.handsFree && playbackContext) return { context: playbackContext, destination: analyserFor(playbackContext) }
+  try {
+    readContext ??= new AudioContext()
+  } catch { return null }
+  return { context: readContext, destination: readContext.destination }
 }
 
 function closePlayback(): void {
@@ -416,6 +437,21 @@ async function deliver(text: string): Promise<void> {
   }
 }
 
+/**
+ * With no speech-to-text set up, say so in the server's own words (it names `jarvis voice setup`).
+ * Jarvis answers that at once, from this computer; nothing tries a speech service that is not there.
+ */
+async function explainNoSpeechToText(): Promise<void> {
+  let sentence = 'Speech-to-text is not set up. Run `jarvis voice setup` to install the built-in voice.'
+  try {
+    // One byte: an empty file gets "The file is empty." before the server checks what is set up.
+    await api.transcribe(new Blob(['x'], { type: 'audio/webm' }), 'check.webm')
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 400 && error.message) sentence = error.message
+  }
+  set({ phase: 'idle', handsFree: false, error: sentence })
+}
+
 /** Start listening. `heard` is true when speech was already detected (barge-in). */
 export async function listen(heard = false): Promise<void> {
   if (state.phase === 'listening' || state.phase === 'transcribing') return
@@ -423,6 +459,10 @@ export async function listen(heard = false): Promise<void> {
   // In voice mode Jarvis may already be speaking (a recogniser that heard nothing asks to listen again).
   // Do not cut it off: talking over it interrupts it through the barge-in check instead.
   if (state.handsFree && !heard && (speaker.active || state.sentence)) return
+  if (!capabilities?.stt) {
+    await explainNoSpeechToText()
+    return
+  }
   speaker.stop()
   set({ error: null, interim: '', said: '', pending: '', heard, speakingKey: null })
   const support = voiceSupport(capabilities)
@@ -461,61 +501,18 @@ export async function listen(heard = false): Promise<void> {
     return
   }
 
-  const Recognizer = recognitionClass()
-  if (!Recognizer) {
-    set({ error: 'This browser has no speech recognition. Set a speech-to-text model in settings.' })
-    return
-  }
-  let final = ''
-  recognition = new Recognizer()
-  recognition.lang = navigator.language || 'en-GB'
-  recognition.continuous = false
-  recognition.interimResults = true
-  recognition.onresult = (event) => {
-    let interim = ''
-    for (let index = event.resultIndex; index < event.results.length; index += 1) {
-      const result = event.results[index]
-      if (result.isFinal) final += result[0].transcript
-      else interim += result[0].transcript
-    }
-    set({ interim: (final + interim).trim(), said: final.trim(), pending: interim.trim(), heard: true })
-  }
-  recognition.onerror = (event) => {
-    if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-      set({ error: MICROPHONE_BLOCKED, handsFree: false })
-    }
-  }
-  recognition.onend = () => {
-    recognition = null
-    if (discard) {
-      if (state.phase === 'listening') set({ phase: 'idle' })
-      set({ interim: '', said: '', pending: '' })
-      return
-    }
-    void deliver(final)
-  }
-  try {
-    recognition.start()
-    set({ phase: 'listening' })
-    if (stream) watch()
-  } catch {
-    recognition = null
-    set({ phase: 'idle', error: 'Speech recognition could not start.' })
-  }
 }
 
 /** Stop recording and use what was said. */
 export function finishListening(): void {
   if (state.phase !== 'listening') return
   if (recorder && recorder.state !== 'inactive') recorder.stop()
-  else recognition?.stop()
 }
 
 /** Stop recording without using it, and keep the microphone open (for barge-in). */
 function abortListening(): void {
   discard = true
   if (recorder && recorder.state !== 'inactive') recorder.stop()
-  recognition?.abort()
   set({ phase: 'idle', heard: false, interim: '', said: '', pending: '' })
 }
 
@@ -527,7 +524,6 @@ export function stopVoice(): void {
   speaker.stop()
   speaker.skipTurn = false
   if (recorder && recorder.state !== 'inactive') recorder.stop()
-  recognition?.abort()
   set({ phase: 'idle' })
   releaseMicrophone()
   closePlayback()
@@ -570,6 +566,25 @@ export function toggleMute(): void {
 export function togglePushToTalk(): void {
   if (state.phase === 'listening') finishListening()
   else if (state.phase === 'idle' || state.phase === 'speaking') void listen()
+}
+
+/** Say a short sentence in one voice, for the voice picker in Settings. Resolves when it has been said. */
+export async function sampleVoice(voice: string): Promise<void> {
+  speaker.stop()
+  const response = await api.speak(`Hello, I am ${voice[0].toUpperCase()}${voice.slice(1)}. This is how I sound.`, undefined, voice)
+  if ((response.headers.get('content-type') ?? '').includes('wav') && response.body) {
+    const output = outputFor()
+    if (output) await playWavStream(response, output.context, output.destination).done
+    return
+  }
+  const url = URL.createObjectURL(await response.blob())
+  const audio = new Audio(url)
+  await new Promise<void>((resolve) => {
+    audio.onended = () => resolve()
+    audio.onerror = () => resolve()
+    audio.play().catch(() => resolve())
+  })
+  URL.revokeObjectURL(url)
 }
 
 /** Read one message aloud, or stop if it is the one being read. */
