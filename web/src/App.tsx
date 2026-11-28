@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { CircleStop, PanelLeft, PanelRight, SquarePen, Target, WifiOff, X } from 'lucide-react'
+import { CircleStop, MessagesSquare, PanelLeft, SquarePen, Target, WifiOff, X } from 'lucide-react'
 import clsx from 'clsx'
 import { Composer } from './components/Composer'
 import { EmptyState } from './components/EmptyState'
@@ -36,6 +36,11 @@ function ChatPane({ id }: { id: PaneId }) {
   const project = useStore((state) => state.project)
   const parentTitle = useStore((state) => (session?.parent ? state.known[session.parent]?.title ?? state.sessions.find((item) => item.id === session.parent)?.title : undefined))
   const withTools = useStore((state) => state.tools.length > 0) // the right-hand panes share the width
+  // A side chat that is not made yet shows the title of the chat it will copy.
+  const draftTitle = useStore((state) => {
+    const source = state[id]?.forkOf
+    return source ? state.known[source]?.title ?? state.sessions.find((item) => item.id === source)?.title : undefined
+  })
   if (!pane) return null
   const main = id === 'main'
   const started = !main && Boolean(session?.parent) // a session the main chat (or another) started
@@ -59,7 +64,7 @@ function ChatPane({ id }: { id: PaneId }) {
                 <StateDot run={session.run} /> {runLabel(session.run)}
               </span>
             )}
-            {session?.title ?? 'New chat'}
+            {session?.title ?? draftTitle ?? 'New chat'}
           </span>
           {main && <VoiceChip />}
           {main && <WakeChip />}
@@ -76,7 +81,7 @@ function ChatPane({ id }: { id: PaneId }) {
           )}
           {main && (
             <button type="button" className="icon-btn" disabled={!pane.activeId || hasSide} aria-label="Open a side chat"
-              title={session?.side ? 'Open the side chat' : 'Ask a side question in a copy of this chat'} onClick={() => void actions.sideChat()}><PanelRight size={17} /></button>
+              title={session?.side ? 'Open the side chat' : 'Ask a side question in a copy of this chat'} onClick={() => void actions.sideChat()}><MessagesSquare size={17} /></button>
           )}
           {main && (
             <button type="button" className={clsx('icon-btn', !sidebarHidden && 'md:hidden')} aria-label="New chat" title="New chat (Ctrl+Shift+O)"

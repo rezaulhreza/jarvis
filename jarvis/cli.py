@@ -131,50 +131,117 @@ def _download_voice_in_the_background() -> None:
 
 
 async def _once(text: str, model: str | None, mode: str | None, effort: str | None) -> int:
-    """One turn with no UI. Tool activity goes to stderr, so stdout holds only the answer."""
+    """One prompt with no UI. Tool activity goes to stderr, so stdout holds only the answer.
+
+    When the chat starts other sessions, this waits for them and also prints the answer the chat gives
+    once their reports are in.
+    """
     from .runtime.agent import Agent
     if not text.strip():
         click.echo("There is no message.", err=True)
         return 2
     services = _services()
     interactive = sys.stdin.isatty() and sys.stderr.isatty()
+    agent: Agent | None = None
+    followers: dict[str, asyncio.Task] = {}
     try:
         overrides = _overrides(services, model, mode, effort)
         session = services.store.create_session(cwd=os.getcwd())
-        turn = Agent(services).start_turn(session["id"], [{"type": "text", "text": text}], **overrides)
-        code, wrote = 0, False
-        async for event in turn.events():
-            kind = event["type"]
-            if kind == "text.delta":
-                sys.stdout.write(event["text"])
-                sys.stdout.flush()
-                wrote = True
-            elif kind == "tool.call":
-                from .tui.app import summarise
-                click.secho(f"{'  ' if wrote else ''}● {event['name']} {summarise(event['input'])}", err=True, dim=True)
-            elif kind == "approval.request":
-                from .tui.app import summarise
-                allowed = interactive and await asyncio.to_thread(
-                    click.confirm, f"Allow {event['name']}: {summarise(event['input'])}?", default=False, err=True)
-                turn.approve(event["id"], "once" if allowed else "deny")
-            elif kind == "notice":
-                # stderr and stdout share the terminal, so start the notice on its own line.
-                lead = "\n" if wrote and sys.stderr.isatty() else ""
-                click.secho(f"{lead}· {event['text']}", err=True, dim=True)
-            elif kind == "turn.end":
-                if event["reason"] == "error":
-                    error = event["error"] or {}
-                    click.secho(f"\n✕ {error.get('message')}", err=True, fg="red")
-                    if error.get("hint"):
-                        click.secho(f"  {error['hint']}", err=True, dim=True)
-                    code = 1
-        if wrote:
-            sys.stdout.write("\n")
+        agent = Agent(services)
+        turn = agent.start_turn(session["id"], [{"type": "text", "text": text}], **overrides)
+        code = 0
+        while turn is not None:
+            code = max(code, await _print_turn(turn, interactive))
+            turn = await _next_turn(agent, session["id"], turn, followers, interactive)
         return code
     except KeyboardInterrupt:
         return 130
     finally:
+        if agent is not None:
+            for running in list(agent.turns.values()):
+                running.cancel()  # sessions the chat started stop with it
+            for running in list(agent.turns.values()):
+                await running.wait()
+        for task in followers.values():
+            task.cancel()
         await services.aclose()
+
+
+async def _print_turn(turn: Any, interactive: bool) -> int:
+    """Stream one turn of the chat: its answer to stdout, its tool calls and notices to stderr."""
+    from .tui.app import summarise
+    code, wrote = 0, False
+    async for event in turn.events():
+        kind = event["type"]
+        if kind == "text.delta":
+            sys.stdout.write(event["text"])
+            sys.stdout.flush()
+            wrote = True
+        elif kind == "tool.call":
+            click.secho(f"{'  ' if wrote else ''}● {event['name']} {summarise(event['input'])}", err=True, dim=True)
+        elif kind == "approval.request":
+            await _ask_approval(turn, event, interactive)
+        elif kind == "child_report":
+            click.secho(f"\n· Report from the session {event.get('title', '')}: {event.get('status', '')}", err=True, dim=True)
+        elif kind == "notice":
+            # stderr and stdout share the terminal, so start the notice on its own line.
+            lead = "\n" if wrote and sys.stderr.isatty() else ""
+            click.secho(f"{lead}· {event['text']}", err=True, dim=True)
+        elif kind == "turn.end":
+            if event["reason"] == "error":
+                error = event["error"] or {}
+                click.secho(f"\n✕ {error.get('message')}", err=True, fg="red")
+                if error.get("hint"):
+                    click.secho(f"  {error['hint']}", err=True, dim=True)
+                code = 1
+    if wrote:
+        sys.stdout.write("\n")
+    return code
+
+
+async def _ask_approval(turn: Any, event: dict[str, Any], interactive: bool, who: str = "") -> None:
+    """Ask in the terminal whether a tool call may run. Without a terminal to ask in, the answer is no."""
+    from .tui.app import summarise
+    allowed = interactive and await asyncio.to_thread(
+        click.confirm, f"{who}Allow {event['name']}: {summarise(event['input'])}?", default=False, err=True)
+    turn.approve(event["id"], "once" if allowed else "deny")
+
+
+async def _follow_session(turn: Any, title: str, interactive: bool) -> None:
+    """Show what a session the chat started does, on stderr, and ask about its tool calls."""
+    from .tui.app import summarise
+    async for event in turn.events():
+        if event["type"] == "tool.call":
+            click.secho(f"  [{title}] ● {event['name']} {summarise(event['input'])}", err=True, dim=True)
+        elif event["type"] == "approval.request":
+            await _ask_approval(turn, event, interactive, f"[{title}] ")
+
+
+async def _next_turn(agent: Any, session_id: str, last: Any, followers: dict[str, asyncio.Task], interactive: bool,
+                     every: float = 0.2) -> Any:
+    """The chat's next turn, once the sessions it started have reported. None when nothing more will come.
+
+    A turn that started and ended between two checks still counts: its events replay from the start.
+    """
+    store = agent.services.store
+    told = False
+    while True:
+        if (turn := agent.turns.get(session_id)) is not None and turn is not last:
+            return turn
+        session = store.session(session_id) or {"state": {}}
+        running = {child: agent.active(child) for child in session["state"].get("children") or []}
+        running = {child: turn for child, turn in running.items() if turn}
+        if not running and session_id not in agent.inbox and session_id not in agent.gathering:
+            return None
+        for child, turn in running.items():
+            if child not in followers or followers[child].done():
+                title = (store.session(child) or {}).get("title") or "session"
+                followers[child] = asyncio.create_task(_follow_session(turn, title, interactive))
+        if running and not told:
+            click.secho(f"· Waiting for {len(running)} {'session' if len(running) == 1 else 'sessions'} to report.",
+                        err=True, dim=True)
+            told = True
+        await asyncio.sleep(every)
 
 
 # --- interfaces -----------------------------------------------------------------
