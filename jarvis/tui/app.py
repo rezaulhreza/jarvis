@@ -189,6 +189,7 @@ class ToolCard(Static):
         self.arguments: dict[str, Any] | None = None
         self.output, self.is_error, self.meta = "", False, {}
         self.images = 0  # pictures the result carries, such as a screenshot
+        self.runs: dict[int, dict[str, Any]] = {}  # sub-agent runs while they happen; a result carries them in meta
         self.state = "running"  # running | waiting | ok | error
         self.approval: dict[str, Any] | None = None
         self.open = False
@@ -208,6 +209,29 @@ class ToolCard(Static):
         if self.state != "waiting":
             self.action_open()
 
+    def apply_run(self, event: dict[str, Any]) -> None:
+        """One ``run.*`` event of a sub-agent."""
+        run = self.runs.setdefault(event["run"], {"label": "", "status": "running", "steps": []})
+        if event["type"] == "run.start":
+            run["label"] = event["label"]
+        elif event["type"] == "run.step":
+            run["steps"].append(event["step"])
+        elif event["type"] == "run.end":
+            run["status"] = event["status"]
+
+    def run_lines(self) -> list[Text]:
+        """One short line for each sub-agent run: its state, its task and how many tool calls it made."""
+        # What arrived as events is newer than the result's copy: a background run ends after its result.
+        runs = list(self.runs.values()) or self.meta.get("runs") or []
+        lines = []
+        for run in runs:
+            glyph, style = {"ok": ("✓", "$success"), "error": ("✕", "$error")}.get(run["status"], ("◌", "dim"))
+            line = markup(f"  [{style}]{glyph}[/] {escape(run['label'] or 'Sub-agent')}")
+            if count := len(run["steps"]):
+                line.append(f" · {count} step{'s' if count != 1 else ''}", style="dim")
+            lines.append(line)
+        return lines
+
     def refresh_body(self) -> None:
         glyph, style = {"running": ("◌", "dim"), "waiting": ("?", "bold $warning"), "ok": ("●", "$success"),
                         "error": ("✕", "$error")}[self.state]
@@ -220,7 +244,7 @@ class ToolCard(Static):
             header.append(f"  {duration / 1000:.1f}s", style="dim")
         if self.images:
             header.append("  [image]" if self.images == 1 else f"  [{self.images} images]", style="dim")
-        parts: list[Any] = [header]
+        parts: list[Any] = [header, *self.run_lines()]
         if self.state == "waiting" and self.approval:
             command = self.arguments.get("command") if self.arguments else None
             if isinstance(command, str) and "\n" in command:
@@ -781,6 +805,10 @@ class JarvisApp(App[None]):
         elif kind == "tool.output.delta" and event["id"] in self.tools:
             card = self.tools[event["id"]]
             card.output += event["text"]
+            card.refresh_body()
+        elif kind.startswith("run.") and event["id"] in self.tools:
+            card = self.tools[event["id"]]
+            card.apply_run(event)
             card.refresh_body()
         elif kind == "approval.resolved" and event["id"] in self.tools:
             card = self.tools[event["id"]]

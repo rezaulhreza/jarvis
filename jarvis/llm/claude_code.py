@@ -19,7 +19,7 @@ from ..runtime.tools import child_env, find_program
 from . import types as ev
 from .base import Provider
 from .catalog import flag
-from .convert import images, picture, transcript, user_text
+from .convert import images, one_line, picture, transcript, user_text
 from .names import model_name
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
@@ -29,6 +29,7 @@ _RISK = {"Read": "safe", "Glob": "safe", "Grep": "safe", "WebSearch": "safe", "W
          "Task": "safe", "TodoWrite": "safe", "Skill": "safe", "ToolSearch": "safe", "LSP": "safe",
          "TaskOutput": "safe", "BashOutput": "safe", "ListMcpResourcesTool": "safe", "ReadMcpResourceTool": "safe",
          "Edit": "edit", "Write": "edit", "NotebookEdit": "edit"}
+_AGENT_TOOLS = ("Agent", "Task")  # Claude Code's sub-agent tool: "Task" is its older name
 # Jarvis asks its questions with its own ask_user tool, which every UI shows. Claude Code's own
 # question tool needs answers put into the permission reply, which Jarvis does not do.
 _FULL_DISALLOWED = ["AskUserQuestion"]
@@ -192,6 +193,7 @@ class ClaudeCodeProvider(Provider):
         prompt = _prompt(request, seen)
         streamed_tools: set[str] = set()
         open_tools: dict[int, str] = {}  # block index -> tool id, for the message being streamed
+        subagents = _SubAgents()
         finished = False
         answering = ""  # the model id Claude Code reported last
         client = ClaudeSDKClient(options)
@@ -206,6 +208,8 @@ class ClaudeCodeProvider(Provider):
                         yield event
                 elif isinstance(message, AssistantMessage):
                     if message.parent_tool_use_id:
+                        for event in subagents.said(message.parent_tool_use_id, message.content):
+                            yield event
                         continue
                     if message.error:
                         raise _assistant_error(str(message.error))
@@ -222,6 +226,8 @@ class ClaudeCodeProvider(Provider):
                             if item.id not in streamed_tools:
                                 yield ev.tool_start(item.id, _display_name(item.name), "provider")
                             yield ev.tool_call(item.id, _display_name(item.name), item.input or {}, origin="provider")
+                            if item.name in _AGENT_TOOLS:
+                                yield subagents.start(item.id, item.input or {})
                     used = message.usage or {}
                     if used:
                         yield ev.usage(used.get("input_tokens", 0), used.get("output_tokens", 0),
@@ -229,16 +235,27 @@ class ClaudeCodeProvider(Provider):
                                        cache_write=used.get("cache_creation_input_tokens", 0),
                                        context_window=1_000_000)
                 elif isinstance(message, UserMessage):
-                    if message.parent_tool_use_id or not isinstance(message.content, list):
+                    if not isinstance(message.content, list):
+                        continue
+                    if message.parent_tool_use_id:
+                        for event in subagents.heard(message.parent_tool_use_id, message.content):
+                            yield event
                         continue
                     results = [item for item in message.content if isinstance(item, ToolResultBlock)]
                     for item in results:
                         text, pictures = _result_parts(item.content)
                         if not pictures and len(results) == 1:
                             pictures = _pictures_from_tool_result(message.tool_use_result)
+                        text, ended = subagents.returned(item.tool_use_id, text, bool(item.is_error),
+                                                         message.tool_use_result if len(results) == 1 else None)
+                        for event in ended:
+                            yield event
                         yield ev.tool_result(item.tool_use_id, text, bool(item.is_error), origin="provider",
                                              images=pictures)
                 elif isinstance(message, SystemMessage):
+                    if message.subtype == "task_notification":  # how a background sub-agent reports
+                        for event in subagents.notified(message.data, message):
+                            yield event
                     started = str(message.data.get("model") or "") if message.subtype == "init" else ""
                     if started and started != answering:
                         answering = started
@@ -255,6 +272,8 @@ class ClaudeCodeProvider(Provider):
                         yield ev.notice("The Claude subscription is close to its usage limit.", "warning")
                 elif isinstance(message, ResultMessage):
                     finished = True
+                    for event in subagents.unfinished():
+                        yield event
                     yield ev.state({"session_id": message.session_id, "seen": len(request.messages) + 1})
                     if message.is_error:
                         raise _result_error(message)
@@ -275,6 +294,89 @@ class ClaudeCodeProvider(Provider):
                 await asyncio.shield(client.disconnect())
             except (Exception, asyncio.CancelledError):
                 pass
+
+
+class _SubAgents:
+    """The turn's Agent calls, as the run events that ``delegate`` makes: one run for each call.
+
+    A sub-agent's messages carry ``parent_tool_use_id``. Its tool calls are the run's steps. Its text
+    is not part of the answer; the last of it is the report when Claude Code sends no other.
+    """
+
+    def __init__(self) -> None:
+        self._said: dict[str, str] = {}  # an open run (the Agent call's id) -> the sub-agent's latest text
+        self._owner: dict[str, str] = {}  # an Agent call made inside a run -> that run
+        self._background: set[str] = set()  # runs whose tool result came before their report
+
+    def start(self, tool_id: str, arguments: dict[str, Any]) -> Event:
+        self._said[tool_id] = ""
+        label = " ".join(str(arguments.get("description") or arguments.get("prompt") or "Task").split())
+        return ev.run_start(tool_id, 1, label if len(label) <= 60 else label[:57].rstrip() + "…")
+
+    def _run_of(self, parent: str) -> str | None:
+        run = self._owner.get(parent, parent)
+        return run if run in self._said else None
+
+    def said(self, parent: str, content: list[Any]) -> list[Event]:
+        """A sub-agent's own message: its tool calls and its text."""
+        run = self._run_of(parent)
+        if run is None:
+            return []
+        events = []
+        for item in content:
+            if hasattr(item, "name") and hasattr(item, "input"):
+                if item.name in _AGENT_TOOLS:
+                    self._owner[item.id] = run  # a sub-agent of a sub-agent shows in the same run
+                events.append(ev.run_step(run, 1, item.id, _display_name(item.name), one_line(item.input or {})))
+            elif getattr(item, "text", None) and parent == run:
+                self._said[run] = item.text
+        return events
+
+    def heard(self, parent: str, content: list[Any]) -> list[Event]:
+        """What goes back to a sub-agent: the results of its tool calls. Its task text is left out."""
+        run = self._run_of(parent)
+        if run is None:
+            return []
+        return [ev.run_step_result(run, 1, item.tool_use_id, _result_parts(item.content)[0], bool(item.is_error))
+                for item in content if hasattr(item, "tool_use_id")]
+
+    def returned(self, tool_id: str, text: str, is_error: bool, record: Any) -> tuple[str, list[Event]]:
+        """The Agent call's own result: the text to keep for it, and the end of its run."""
+        if tool_id not in self._said:
+            return text, []
+        record = record if isinstance(record, dict) else {}
+        if record.get("status") == "async_launched":
+            self._background.add(tool_id)
+            return text, []
+        report = _agent_report(record) or text or self._said[tool_id]
+        return report, [self._end(tool_id, "error" if is_error else "ok", report)]
+
+    def notified(self, data: dict[str, Any], message: Any) -> list[Event]:
+        """Claude Code's note that a task ended. It ends a background run; the others end with their result."""
+        tool_id = getattr(message, "tool_use_id", None) or data.get("tool_use_id")
+        if tool_id not in self._background or tool_id not in self._said:
+            return []
+        status = getattr(message, "status", None) or data.get("status")
+        report = getattr(message, "summary", None) or data.get("summary") or self._said[tool_id]
+        return [self._end(tool_id, "ok" if status == "completed" else "error", str(report))]
+
+    def unfinished(self) -> list[Event]:
+        """Claude Code stops when the turn does, so a run that is still open will not report."""
+        return [self._end(tool_id, "error", "The turn ended before this sub-agent reported.")
+                for tool_id in list(self._said)]
+
+    def _end(self, tool_id: str, status: str, report: str) -> Event:
+        del self._said[tool_id]
+        return ev.run_end(tool_id, 1, status, report)
+
+
+def _agent_report(record: dict[str, Any]) -> str:
+    """The sub-agent's own report in Claude Code's record of an Agent call, without Claude Code's notes."""
+    content = record.get("content")
+    if not isinstance(content, list):
+        return ""
+    texts = [str(item.get("text") or "") for item in content if isinstance(item, dict) and item.get("type") == "text"]
+    return "\n".join(text for text in texts if not text.startswith("<tools-used-before-summary>")).strip()
 
 
 def option_fields(request: Request, lean: bool, mcp_servers: dict[str, Any]) -> dict[str, Any]:
