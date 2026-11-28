@@ -235,8 +235,10 @@ def _models_of(result: Any) -> _Models:
 def _initialize_params() -> dict[str, Any]:
     return {
         "protocolVersion": PROTOCOL_VERSION,
-        # Jarvis offers no file or terminal methods: the agent uses its own.
-        "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+        # Jarvis offers no file or terminal methods: the agent uses its own. It shows an agent's questions (form
+        # elicitation) in its own question card.
+        "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
+                               "elicitation": {"form": {}}},
         "clientInfo": {"name": "jarvis", "title": "Jarvis", "version": _VERSION},
     }
 
@@ -309,6 +311,7 @@ class _Turn:
         self.prompt_id: int | None = None
         self.done = False
         self.pending_permission: Any = None  # the id of a permission request not answered yet
+        self.pending_question: Any = None  # the id of an agent's question not answered yet
         self.tools: dict[str, dict[str, Any]] = {}  # toolCallId -> {"name", "kind", "text", "done"}
         self.plan = ""
         self.usage: dict[str, Any] | None = None
@@ -391,6 +394,9 @@ class _Turn:
                 yield ev.stop(_STOP.get(reason, "end"))
                 return
             if "id" in message:
+                if message.get("method") == "elicitation/create":
+                    await self.agent.send(await self._elicit(message))
+                    continue
                 if message.get("method") != "session/request_permission":
                     await self.agent.send(_unsupported(message))
                     continue
@@ -552,6 +558,30 @@ class _Turn:
             return {"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}}
         return {"id": message["id"], "result": {"outcome": {"outcome": "selected", "optionId": choice}}}
 
+    async def _elicit(self, message: dict[str, Any]) -> dict[str, Any]:
+        """An agent's question (ACP form elicitation), asked field by field in Jarvis's question card."""
+        params = message.get("params") or {}
+        fields = _form_fields(params.get("requestedSchema"))
+        if params.get("mode", "form") != "form" or not fields or self.request.ask is None:
+            return {"id": message["id"], "result": {"action": "decline"}}
+        intro = str(params.get("message") or "").strip()
+        content: dict[str, Any] = {}
+        self.pending_question = message["id"]
+        try:
+            for number, field in enumerate(fields):
+                # The form's message leads the first question. A field named only by its key adds nothing.
+                own = field.question if field.question not in (intro, field.key) else ""
+                question = "\n\n".join(part for part in (intro if number == 0 else "", own) if part) or field.key
+                answer = (await self.request.ask(question, [title for title, _ in field.options], field.multiple)).strip()
+                if not answer:
+                    if field.required:
+                        return {"id": message["id"], "result": {"action": "cancel"}}
+                    continue
+                content.update(field.answer(answer))
+        finally:
+            self.pending_question = None
+        return {"id": message["id"], "result": {"action": "accept", "content": content}}
+
     async def finish(self) -> None:
         """A stopped turn cancels the prompt. Then the process ends."""
         try:
@@ -559,6 +589,9 @@ class _Turn:
                 if self.pending_permission is not None:
                     await asyncio.wait_for(self.agent.send(
                         {"id": self.pending_permission, "result": {"outcome": {"outcome": "cancelled"}}}), 2)
+                if self.pending_question is not None:
+                    await asyncio.wait_for(self.agent.send(
+                        {"id": self.pending_question, "result": {"action": "cancel"}}), 2)
                 await asyncio.wait_for(self.agent.notify("session/cancel", {"sessionId": self.session_id}), 2)
                 await asyncio.wait_for(self._drain_until_answer(), 3)
         except (Exception, asyncio.CancelledError):  # best effort: the process may be gone
@@ -573,6 +606,8 @@ class _Turn:
             if "method" in message and "id" in message:
                 if message.get("method") == "session/request_permission":
                     await self.agent.send({"id": message["id"], "result": {"outcome": {"outcome": "cancelled"}}})
+                elif message.get("method") == "elicitation/create":
+                    await self.agent.send({"id": message["id"], "result": {"action": "cancel"}})
                 else:
                     await self.agent.send(_unsupported(message))
 
@@ -585,6 +620,70 @@ def _option(options: list[dict[str, Any]], allowed: bool) -> str | None:
             if option.get("kind") == kind and option.get("optionId"):
                 return str(option["optionId"])
     return None
+
+
+@dataclass
+class _FormField:
+    """One property of an elicitation form, as a question with optional choices."""
+    key: str
+    kind: str  # string | number | integer | boolean | array
+    question: str
+    options: list[tuple[str, Any]]  # (title shown, value sent)
+    multiple: bool
+    required: bool
+    other: str | None  # the key that takes a typed answer, when the agent offers one
+
+    def answer(self, text: str) -> dict[str, Any]:
+        """The form content for the user's answer."""
+        if self.kind == "boolean":
+            return {self.key: text.lower() in ("yes", "true", "y")}
+        if self.kind in ("number", "integer"):
+            try:
+                number = float(text)
+            except ValueError:
+                return {}
+            return {self.key: int(number) if self.kind == "integer" else number}
+        if not self.options:
+            return {self.key: text}
+        values = {title: value for title, value in self.options}
+        picked = [part.strip() for part in text.split(",")] if self.multiple else [text]
+        chosen = [values[part] for part in picked if part in values]
+        typed = [part for part in picked if part not in values]
+        out: dict[str, Any] = {}
+        if chosen:
+            out[self.key] = chosen if self.multiple else chosen[0]
+        if typed and self.other:
+            out[self.other] = ", ".join(typed)
+            if not chosen and self.required:  # the choice must still hold a value; the typed answer wins
+                out[self.key] = [self.options[0][1]] if self.multiple else self.options[0][1]
+        elif typed:
+            out.setdefault(self.key, [] if self.multiple else text)
+        return out
+
+
+def _form_fields(schema: Any) -> list[_FormField]:
+    """The questions of a ``requestedSchema``. A property named "<key>_custom" is the typed answer of <key>."""
+    if not isinstance(schema, dict) or not isinstance(schema.get("properties"), dict):
+        return []
+    properties = {str(key): value for key, value in schema["properties"].items() if isinstance(value, dict)}
+    required = {str(key) for key in schema.get("required") or []}
+    fields = []
+    for key, prop in properties.items():
+        if key.endswith("_custom") and key[:-len("_custom")] in properties:
+            continue
+        kind = str(prop.get("type") or "string")
+        multiple = kind == "array"
+        choices = (prop.get("items") or {}).get("anyOf") if multiple else prop.get("oneOf")
+        options = [(str(option.get("title") or option.get("const")), option.get("const"))
+                   for option in choices or [] if isinstance(option, dict) and "const" in option]
+        if not options and isinstance(prop.get("enum"), list):
+            options = [(str(value), value) for value in prop["enum"]]
+        if kind == "boolean":
+            options = [("Yes", True), ("No", False)]
+        question = " ".join(str(part) for part in (prop.get("title"), prop.get("description")) if part) or key
+        other = f"{key}_custom" if f"{key}_custom" in properties else None
+        fields.append(_FormField(key, kind, question, options, multiple, key in required, other))
+    return fields
 
 
 def _unsupported(message: dict[str, Any]) -> dict[str, Any]:

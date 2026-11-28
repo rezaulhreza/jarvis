@@ -167,6 +167,8 @@ class Approval:
 
 
 ApproveFn = Callable[[Approval], Awaitable[bool]]
+# Ask the user one question: (question, options, multiple) -> the answer, "" for none.
+AskFn = Callable[[str, list[str], bool], Awaitable[str]]
 
 
 @dataclass(slots=True)
@@ -181,6 +183,7 @@ class Request:
     permission_mode: str = "auto"
     state: dict[str, Any] = field(default_factory=dict)
     approve: ApproveFn | None = None
+    ask: AskFn | None = None  # for a provider whose agent asks its own questions
     extra_tools: list[Any] = field(default_factory=list)  # Tool objects a provider may host
     plain: bool = False  # only an answer in text: no tools, and none of the user's agent set-up
 

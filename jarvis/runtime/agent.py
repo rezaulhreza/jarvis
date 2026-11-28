@@ -934,7 +934,7 @@ class Turn:
                 tools=[] if provider.runs_tools else [ToolSpec(t.name, t.description, t.parameters) for t in tools],
                 effort=self.effort, cwd=cwd, permission_mode=self.mode,
                 state=dict(session.get("state", {}).get(f"provider:{self.provider_id}", {})),
-                approve=self._approve, extra_tools=[t for t in tools if t.hosted] if provider.runs_tools else [],
+                approve=self._approve, ask=self._ask, extra_tools=[t for t in tools if t.hosted] if provider.runs_tools else [],
             )
             try:
                 stop = await self._step(provider, request)
@@ -1522,21 +1522,25 @@ class Turn:
                                "status": {"type": "string", "enum": list(marks)}}}}}, ["items"]),
             "safe", run, hosted=True)
 
+    async def _ask(self, question: str, options: list[str], multiple: bool) -> str:
+        """Show a question in every UI and wait for the answer. "" when the user gives none."""
+        question_id = f"q{time.monotonic_ns()}"
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._questions[question_id] = future
+        self._emit("question.request", id=question_id, question=question, options=options[:6], multiple=multiple)
+        self._waiting_changed()
+        try:
+            answer = await future
+        finally:
+            self._questions.pop(question_id, None)
+            self._waiting_changed()
+        self._emit("question.resolved", id=question_id, answer=answer)
+        return str(answer or "")
+
     def _ask_tool(self) -> Tool:
         async def run(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
-            question_id = f"q{time.monotonic_ns()}"
-            future: asyncio.Future = asyncio.get_running_loop().create_future()
-            self._questions[question_id] = future
             options = [str(option) for option in arguments.get("options") or []][:6]
-            self._emit("question.request", id=question_id, question=str(arguments["question"]), options=options,
-                       multiple=bool(arguments.get("multiple")))
-            self._waiting_changed()
-            try:
-                answer = await future
-            finally:
-                self._questions.pop(question_id, None)
-                self._waiting_changed()
-            self._emit("question.resolved", id=question_id, answer=answer)
+            answer = await self._ask(str(arguments["question"]), options, bool(arguments.get("multiple")))
             return ToolResult(f"The user answered: {answer}" if answer else "The user gave no answer. Use your judgement.")
 
         return Tool(
