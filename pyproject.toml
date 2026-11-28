@@ -45,7 +45,8 @@ claude = ["claude-agent-sdk>=0.2"]
 computer = ["pyautogui>=0.9.54", "mss>=9.0", "pillow>=10.0"]
 connectors = ["mcp>=2.0"]
 # pywebview brings a web view on macOS and Windows. On Linux the Qt extra installs one.
-desktop = ["pywebview>=5.0", "pywebview[qt]>=5.0; sys_platform == 'linux'"]
+# cryptography reads the encrypted cookies of Chromium browsers for the Browser pane's cookie import.
+desktop = ["pywebview>=5.0", "cryptography>=42", "pywebview[qt]>=5.0; sys_platform == 'linux'"]
 pdf = ["pypdf>=4.0"]
 search = ["ddgs>=7.0"]
 # The built-in voice: speech-to-text and text-to-speech on the CPU (sherpa-onnx), reading browser and

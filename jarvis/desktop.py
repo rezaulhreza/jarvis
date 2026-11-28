@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -19,6 +20,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from . import cookie_import
+from .browser_view import ImportedSites, web_page
+
 _LOCAL_PAGE_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
@@ -26,18 +30,23 @@ _WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5
 class WindowApi:
     """What the page in the window can call, as ``window.pywebview.api.<name>()``.
 
-    pywebview exposes the public methods only, so the window itself stays out of reach.
+    pywebview exposes the public methods only, so the window itself stays out of reach. Only the Jarvis window has
+    this bridge: pages in the Browser pane and in windows it opens do not.
     """
 
-    def __init__(self, folder_dialog: int, webview: Any = None, save_dialog: int | None = None):
+    def __init__(self, folder_dialog: int, webview: Any = None, app_url: str = "", browser: Any = None,
+                 imported: ImportedSites | None = None, save_dialog: int | None = None):
         self._folder_dialog = folder_dialog
         self._save_dialog = save_dialog
         self._webview = webview
         self._window: Any = None
+        self._app_url = app_url
+        self._browser = browser  # the Browser pane's own web view, on macOS
+        self._imported = imported
 
     def open_page(self, url: str) -> bool:
-        """Open a page on this machine (a dev server, say) in a window of its own, for the Browser pane."""
-        if self._webview is None or not local_page(url):
+        """Open a web page in a window of its own, for the Browser pane where it cannot show the page itself."""
+        if self._webview is None or not web_page(url):
             return False
         self._webview.create_window(urlparse(url).netloc, url, width=1100, height=760)
         return True
@@ -65,6 +74,101 @@ class WindowApi:
         if not chosen:
             return None
         return str(chosen if isinstance(chosen, str) else chosen[0])
+
+    # --- the Browser pane ------------------------------------------------------------
+
+    def browser_info(self) -> dict[str, bool]:
+        """What the Browser pane can do here: show any site in the pane, and import cookies."""
+        return {"embedded": self._browser is not None, "cookies": self._browser is not None}
+
+    def browser_open(self, url: str, rect: dict[str, float]) -> bool:
+        return self._browser is not None and self._from_app() and self._browser.open(url, rect)
+
+    def browser_place(self, rect: dict[str, float]) -> None:
+        if self._browser is not None:
+            self._browser.place(rect)
+
+    def browser_hide(self) -> None:
+        if self._browser is not None:
+            self._browser.hide()
+
+    def browser_go(self, action: str) -> None:
+        if self._browser is not None:
+            self._browser.go(action)
+
+    def browser_state(self) -> dict[str, Any]:
+        return self._browser.state() if self._browser is not None else {}
+
+    # --- cookie import: the values never come back to the page ----------------------------
+
+    def cookie_sources(self) -> list[dict[str, str]]:
+        """The user's browsers that have cookies: names only."""
+        if self._browser is None or not self._from_app():
+            return []
+        return [source.public() for source in cookie_import.find_sources()]
+
+    def cookie_sites(self, source_id: str) -> dict[str, Any]:
+        """The sites that have cookies in one browser, with a count each. No values."""
+        source = self._source(source_id)
+        if source is None:
+            return {"error": "Jarvis cannot find that browser any more."}
+        try:
+            return {"sites": cookie_import.list_sites(source)}
+        except (cookie_import.CookieError, sqlite3.Error) as exc:
+            return {"error": str(exc) if isinstance(exc, cookie_import.CookieError) else "Jarvis cannot read that browser's cookies."}
+
+    def cookie_import(self, source_id: str, sites: list[str]) -> dict[str, Any]:
+        """Copy the cookies of the chosen sites into the Browser pane, after the user confirms in a system dialog."""
+        source = self._source(source_id)
+        chosen = sorted({str(site) for site in sites or [] if str(site).strip()})
+        if source is None or not chosen:
+            return {"error": "Choose a browser and at least one site."}
+        listed = ", ".join(chosen[:8]) + (f" and {len(chosen) - 8} more" if len(chosen) > 8 else "")
+        if not self._window.create_confirmation_dialog(
+                "Import cookies",
+                f"Copy the cookies for {listed} from {source.name} into the Jarvis browser? "
+                "You will be signed in to these sites in the Browser pane."
+                + (" macOS asks for access to the browser's key next." if source.kind == "chromium" else "")):
+            return {"cancelled": True}
+        try:
+            cookies, skipped = cookie_import.read_cookies(source, chosen)
+        except (cookie_import.CookieError, sqlite3.Error) as exc:
+            return {"error": str(exc) if isinstance(exc, cookie_import.CookieError) else "Jarvis cannot read that browser's cookies."}
+        imported = self._browser.add_cookies(cookies)
+        if self._imported is not None:
+            self._imported.add(chosen)
+        return {"imported": imported, "skipped": skipped + len(cookies) - imported}
+
+    def cookie_clear(self) -> dict[str, Any]:
+        """Delete the cookies of the sites the user imported, from the Browser pane only."""
+        if self._browser is None or not self._from_app() or self._imported is None:
+            return {"error": "Cookie import works in the desktop app on macOS."}
+        sites = self._imported.load()
+        if not sites:
+            return {"removed": 0}
+        if not self._window.create_confirmation_dialog(
+                "Clear imported cookies",
+                f"Delete the cookies for {', '.join(sorted(sites))} from the Jarvis browser? You will be signed out of "
+                "these sites in the Browser pane. Your own browser does not change."):
+            return {"cancelled": True}
+        removed = self._browser.remove_cookies(sites)
+        self._imported.clear()
+        return {"removed": removed}
+
+    def _source(self, source_id: str) -> cookie_import.Source | None:
+        if self._browser is None or not self._from_app():
+            return None
+        return next((source for source in cookie_import.find_sources() if source.id == source_id), None)
+
+    def _from_app(self) -> bool:
+        """True while the Jarvis window shows the Jarvis UI, not a page it was sent to."""
+        if self._window is None or not self._app_url:
+            return False
+        try:
+            current = str(self._window.get_current_url() or "")
+        except Exception:  # noqa: BLE001 - the window is closing
+            return False
+        return current == self._app_url or current.startswith(self._app_url + "/")
 
 
 def local_page(url: str) -> bool:
@@ -202,9 +306,15 @@ def launch(port: int = 0, cwd: str | None = None) -> None:
             time.sleep(0.1)
     else:
         raise RuntimeError("The local server did not start.")
-    api = WindowApi(_folder_dialog(webview), webview, _save_dialog(webview))
+    api = WindowApi(_folder_dialog(webview), webview, url, save_dialog=_save_dialog(webview))
     api._window = webview.create_window(f"Jarvis {__version__}", url, width=1240, height=820, min_size=(720, 520),
                                         text_select=True, js_api=api)
+    if sys.platform == "darwin":
+        from .browser_view import MacBrowser
+        from .runtime.config import data_dir
+
+        api._browser = MacBrowser(api._window)
+        api._imported = ImportedSites(data_dir() / "browser" / "imported-sites.json")
     _download_voice(api._window, f"Jarvis {__version__}")
     try:
         webview.start()
