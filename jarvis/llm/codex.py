@@ -18,7 +18,7 @@ from ..runtime.tools import child_env, find_program, kill_tree, own_group
 from . import types as ev
 from .base import Provider
 from .catalog import flag
-from .convert import images, picture_from_file, transcript, user_text
+from .convert import images, one_line, picture_from_file, transcript, user_text
 from .convert import picture as as_picture
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
@@ -234,6 +234,7 @@ class CodexProvider(Provider):
             start_id = await server.request("turn/start", params)
 
             failure: dict[str, Any] | None = None
+            subagents = _SubAgents()
             while True:
                 message = await server.read()
                 method = message.get("method")
@@ -244,6 +245,11 @@ class CodexProvider(Provider):
                 payload = message.get("params") or {}
                 if "id" in message:
                     await server.send({"id": message["id"], **(await _answer(method, payload, request))})
+                    continue
+                other = payload.get("threadId")
+                if other and other != thread_id:  # a sub-agent's thread: never part of the answer
+                    for event in subagents.heard(other, method, payload):
+                        yield event
                     continue
                 if method == "model/rerouted" and payload.get("toModel"):
                     yield ev.model(str(payload["toModel"]))
@@ -261,7 +267,8 @@ class CodexProvider(Provider):
                     for event in _item_started(payload.get("item") or {}):
                         yield event
                 elif method == "item/completed":
-                    for event in _item_completed(payload.get("item") or {}):
+                    item = payload.get("item") or {}
+                    for event in [*subagents.collab(item), *_item_completed(item)]:
                         yield event
                 elif method == "thread/tokenUsage/updated":
                     last = (payload.get("tokenUsage") or {}).get("last") or {}
@@ -281,6 +288,8 @@ class CodexProvider(Provider):
                 elif method == "turn/completed":
                     done = True
                     turn = payload.get("turn") or {}
+                    for event in subagents.unfinished():
+                        yield event
                     yield ev.state({"thread_id": thread_id, "seen": len(request.messages) + 1})
                     if turn.get("status") == "failed":
                         raise _turn_error(turn.get("error") or failure or {})
@@ -294,6 +303,81 @@ class CodexProvider(Provider):
                 except (Exception, asyncio.CancelledError):  # best effort: the process may be gone
                     pass
             await asyncio.shield(server.close())
+
+
+_ENDED = ("completed", "errored", "interrupted", "shutdown", "notFound")  # a sub-agent that will say no more
+_EARLY_LIMIT = 500  # notifications kept for a thread before its spawn call names it
+
+
+class _SubAgents:
+    """Codex's sub-agents as the run events that ``delegate`` makes.
+
+    A ``spawnAgent`` call starts one thread for each agent: that is one run. The thread's own
+    notifications give the run's steps, its report and its end.
+    """
+
+    def __init__(self) -> None:
+        self._open: dict[str, dict[str, Any]] = {}  # thread id -> {"call", "run", "report"}
+        self._ended: set[str] = set()
+        self._early: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+
+    def collab(self, item: dict[str, Any]) -> list[Event]:
+        """A finished collaboration call of the chat's own thread."""
+        if item.get("type") != "collabAgentToolCall":
+            return []
+        events: list[Event] = []
+        if item.get("tool") == "spawnAgent":
+            for number, thread in enumerate(item.get("receiverThreadIds") or [], 1):
+                self._open[thread] = {"call": item["id"], "run": number, "report": ""}
+                events.append(ev.run_start(item["id"], number, _agent_label(item)))
+                for method, payload in self._early.pop(thread, []):
+                    events += self.heard(thread, method, payload)
+        for thread, state in (item.get("agentsStates") or {}).items():
+            status = (state or {}).get("status")
+            if thread in self._open and status in _ENDED:
+                report = self._open[thread]["report"] or str(state.get("message") or "")
+                ok = status == "completed" or (status == "shutdown" and bool(report))
+                events.append(self._end(thread, "ok" if ok else "error", report))
+        return events
+
+    def heard(self, thread: str, method: str, payload: dict[str, Any]) -> list[Event]:
+        run = self._open.get(thread)
+        if run is None:
+            early = self._early.setdefault(thread, [])
+            if thread not in self._ended and len(early) < _EARLY_LIMIT and method in (
+                    "item/started", "item/completed", "turn/completed"):
+                early.append((method, payload))
+            return []
+        item = payload.get("item") or {}
+        if method == "item/started" and (described := _describe(item)):
+            return [ev.run_step(run["call"], run["run"], item["id"], described[0], one_line(described[1]))]
+        if method == "item/completed":
+            if item.get("type") == "agentMessage":
+                run["report"] = str(item.get("text") or "") or run["report"]
+                return []
+            return [ev.run_step_result(run["call"], run["run"], e["id"], e["output"], e["is_error"])
+                    for e in _item_completed(item) if e.type == "tool.result"]
+        if method == "turn/completed":
+            turn = payload.get("turn") or {}
+            ok = turn.get("status") == "completed"
+            report = run["report"] if ok else str((turn.get("error") or {}).get("message") or run["report"])
+            return [self._end(thread, "ok" if ok else "error", report)]
+        return []
+
+    def unfinished(self) -> list[Event]:
+        """Jarvis stops Codex when the turn ends, so a run that is still open will not report."""
+        return [self._end(thread, "error", "The turn ended before this sub-agent reported.") for thread in list(self._open)]
+
+    def _end(self, thread: str, status: str, report: str) -> Event:
+        run = self._open.pop(thread)
+        self._ended.add(thread)
+        return ev.run_end(run["call"], run["run"], status, report)
+
+
+def _agent_label(item: dict[str, Any]) -> str:
+    lines = str(item.get("prompt") or "").strip().splitlines()
+    line = " ".join(lines[0].split()) if lines else "Sub-agent"
+    return line if len(line) <= 60 else line[:57].rstrip() + "…"
 
 
 def _limit_windows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
@@ -383,7 +467,8 @@ def _item_completed(item: dict[str, Any]) -> list[Event]:
         found = picture_from_file(item.get("path"))
         return [ev.tool_result(item_id, str(item.get("path") or ""), found is None, origin="provider",
                                images=[found] if found else [])]
-    return [ev.tool_result(item_id, str(item.get("status") or "done"), False, origin="provider")]
+    failed = kind == "collabAgentToolCall" and item.get("status") in ("failed", "interrupted")
+    return [ev.tool_result(item_id, str(item.get("status") or "done"), failed, origin="provider")]
 
 
 def _describe(item: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
@@ -406,6 +491,9 @@ def _describe(item: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         return "image_generation", {"prompt": item.get("revisedPrompt") or ""}
     if kind == "imageView":
         return "view_image", {"path": item.get("path") or ""}
+    if kind == "collabAgentToolCall" and item.get("tool") == "spawnAgent":
+        # The name Claude Code's sub-agent tool has, so every UI shows it as a helper.
+        return "Agent", {"description": _agent_label(item), "prompt": item.get("prompt") or ""}
     if kind in ("dynamicToolCall", "collabAgentToolCall"):
         arguments = item.get("arguments")
         return str(item.get("tool") or kind), arguments if isinstance(arguments, dict) else {}
