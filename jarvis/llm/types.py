@@ -28,6 +28,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from .names import model_name
+
 Block = dict[str, Any]
 Message = dict[str, Any]
 
@@ -165,8 +167,13 @@ class ModelInfo:
     efforts: list[str] = field(default_factory=list)
     default: bool = False
 
+    @property
+    def name(self) -> str:
+        """The name to show. The agent's own choice keeps its label."""
+        return self.label if self.id == "default" and self.label else model_name(self.id, self.label)
+
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "label": self.label or self.id, "context_window": self.context_window,
+        return {"id": self.id, "label": self.label or self.id, "name": self.name, "context_window": self.context_window,
                 "max_output": self.max_output, "efforts": self.efforts, "default": self.default}
 
 
