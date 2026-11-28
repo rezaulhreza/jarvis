@@ -291,3 +291,34 @@ async def test_reports_that_arrive_together_share_one_turn(harness, services, mo
     assert len(reports) == 1 and len(reports[0]["content"]) == 2
     assert {ref["title"] for ref in reports[0]["meta"]["reports"]} == {"A", "B"}
     assert len(provider.parent_steps) == 1  # one turn answered both
+
+
+async def test_one_shot_mode_waits_for_started_sessions_and_prints_the_follow_up(harness, services, monkeypatch,
+                                                                                    capsys, tmp_path):
+    """jarvis -p used to close the store while a started session still ran, so its report was lost."""
+    from jarvis import cli
+
+    async def slowly(request):  # the session reports after the chat's first turn has ended
+        await asyncio.sleep(0.3)
+
+    provider = RoutedProvider(
+        child_steps=[[slowly, *say("The answer is 42.")]],
+        parent_steps=[call("s1", "start_session", {"title": "Find the answer", "prompt": "CHILD: find the answer"}),
+                      say("I started a session."), say("The session says 42.")])
+    install(harness, services, provider)
+    monkeypatch.setattr(cli, "_services", lambda: services)
+    monkeypatch.chdir(tmp_path)
+
+    async def keep_open():  # the test reads the store afterwards
+        return None
+
+    monkeypatch.setattr(services, "aclose", keep_open)
+    code = await cli._once("Start a session to find the answer.", None, None, None)
+
+    captured = capsys.readouterr()
+    out = captured.out
+    assert code == 0
+    assert "I started a session." in out and "The session says 42." in out
+    parent = next(s for s in services.store.sessions() if s["title"].startswith("Start a session"))
+    report = services.store.messages(parent["id"])[-2]
+    assert report["role"] == "user" and "The answer is 42." in report["content"][0]["text"]
