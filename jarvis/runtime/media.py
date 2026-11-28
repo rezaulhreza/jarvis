@@ -18,7 +18,7 @@ import httpx
 
 from ..llm import ProviderError, Registry
 from ..llm.openai_compat import OpenAICompatProvider, _error_message
-from . import local_voice, transcript
+from . import deepgram, local_voice, transcript
 from .config import data_dir
 
 NO_STT = ("Speech-to-text is not set up. Run `jarvis voice setup` to install the built-in voice, "
@@ -65,6 +65,12 @@ def _endpoint(registry: Registry, route: Any, what: str, setting: str) -> tuple[
     return provider, parsed[1]
 
 
+def _deepgram(registry: Registry, route: Any) -> tuple[str, str | None] | None:
+    """The route split, when it names Deepgram, which has its own API (``runtime/deepgram.py``)."""
+    parsed = registry.split_route(route if isinstance(route, str) else None)
+    return parsed if parsed and parsed[0] == "deepgram" else None
+
+
 def _fail(what: str, response: httpx.Response) -> MediaError:
     return MediaError(f"{what} failed ({response.status_code}): {_error_message(response.text)}")
 
@@ -86,7 +92,14 @@ async def _heard(registry: Registry, audio: bytes, filename: str, mime: str, lan
             return await local_voice.transcribe(audio, filename, mime)
         except local_voice.VoiceError as exc:
             raise MediaError(str(exc)) from exc
-    provider, model = _endpoint(registry, registry.settings.section("voice").get("stt"), "speech-to-text", "voice.stt")
+    settings = registry.settings.section("voice")
+    if route := _deepgram(registry, settings.get("stt")):
+        try:
+            return await deepgram.transcribe(registry.get(route[0]), route[1], audio, mime, language,
+                                             settings.get("vocabulary"))
+        except deepgram.DeepgramError as exc:
+            raise MediaError(str(exc)) from exc
+    provider, model = _endpoint(registry, settings.get("stt"), "speech-to-text", "voice.stt")
     headers = {"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {}
     data = {"model": model, "response_format": "json"}
     if language:
@@ -124,6 +137,13 @@ async def speak(registry: Registry, text: str, voice: str | None = None) -> Asyn
             async for chunk in local_voice.speak(text, local_voice.pick_voice(voice or settings.get("voice"))):
                 yield chunk
         except local_voice.VoiceError as exc:
+            raise MediaError(str(exc)) from exc
+        return
+    if route := _deepgram(registry, settings.get("tts")):
+        try:
+            async for chunk in deepgram.speak(registry.get(route[0]), route[1], text, voice, settings.get("voice")):
+                yield chunk
+        except deepgram.DeepgramError as exc:
             raise MediaError(str(exc)) from exc
         return
     provider, model = _endpoint(registry, settings.get("tts"), "text-to-speech", "voice.tts")
@@ -188,7 +208,7 @@ def capabilities(registry: Registry) -> dict[str, Any]:
     """
     def ready(route: Any) -> bool:
         parsed = registry.split_route(route if isinstance(route, str) else None)
-        return bool(parsed and parsed[1])
+        return bool(parsed and (parsed[1] or parsed[0] == "deepgram"))  # Deepgram has default models
     voice = registry.settings.section("voice")
     works: dict[str, bool] = {}
     engines: dict[str, str | None] = {}

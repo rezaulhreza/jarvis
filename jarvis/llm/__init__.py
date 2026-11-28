@@ -188,7 +188,8 @@ class Registry:
         provider_id = provider_id or chat["provider"]
         if provider_id is None:
             order = {name: index for index, name in enumerate(PREFERENCE)}
-            ready = [row for row in await self.overview() if row["ready"] and row["kind"] != "agent"]
+            ready = [row for row in await self.overview() if row["ready"] and row["kind"] != "agent"
+                     and self.spec(row["id"]).driver != "speech"]
             ready.sort(key=lambda row: order.get(row["id"], len(order)))
             if not ready:
                 raise ProviderError("not_found", "No model provider is ready.",
