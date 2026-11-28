@@ -169,14 +169,18 @@ def find_program(name: str, folders: Iterable[str] = (), extensions: tuple[str, 
     The folders matter when PATH is short (a double-clicked app) or stale (right after an install).
     On Windows the file needs one of the extensions. PATH is read by hand there, because
     shutil.which also looks in the working folder, which can be a project that nobody checked.
+    A full path names one file, so nothing is searched.
     """
+    names: tuple[str, ...] = (name,)
+    if os.name == "nt" and not name.lower().endswith(extensions):
+        names = tuple(name + extension for extension in extensions)
+    if os.path.isabs(name):
+        return next((file for file in names if os.path.isfile(file) and os.access(file, os.X_OK)), None)
     if os.name != "nt":
         found = shutil.which(name)
         if found:
             return found
-        names: tuple[str, ...] = (name,)
     else:
-        names = tuple(name + extension for extension in extensions)
         folders = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(entry)] + list(folders)
     for folder in folders:
         for file in names:

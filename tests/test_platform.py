@@ -220,6 +220,20 @@ def test_find_program_needs_an_extension_and_an_absolute_path_entry_on_windows(t
         monkeypatch.setenv("PATH", ".")
         assert tools.find_program("codex") is None
         assert tools.find_program("codex", [extra]) == in_extra
+        assert tools.find_program("codex.cmd", [extra]) == in_extra  # a name that has its extension keeps it
+
+
+def test_find_program_takes_a_full_path_as_it_is(tmp_path, monkeypatch):
+    assert tools.find_program(sys.executable) == sys.executable
+    native = executable(tmp_path / "native" / "agent.exe")
+    script = executable(tmp_path / "native" / "agent")
+    missing = str(tmp_path / "native" / "nothing")
+    monkeypatch.setenv("PATH", "")
+    assert tools.find_program(missing) is None
+    with windows():
+        assert tools.find_program(native) == native
+        assert tools.find_program(script) == native  # Windows runs a file that has an extension
+        assert tools.find_program(missing) is None
 
 
 def test_find_codex_looks_in_the_npm_folder_on_windows(tmp_path, monkeypatch):
