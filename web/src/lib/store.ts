@@ -25,6 +25,7 @@ export interface Pane {
   route: { provider: string | null; model: string | null }
   queue: QueueItem[]
   todos: Todo[]
+  forkOf?: string | null // a side chat that is not made yet: the chat it copies when the first message is sent
 }
 
 export interface State {
@@ -532,13 +533,32 @@ export const actions = {
   async sideChat(): Promise<void> {
     const source = state.main.activeId
     if (!source) return toast('Send a message first. A side chat starts as a copy of this chat.')
+    const parent = state.sessions.find((item) => item.id === source) ?? state.known[source]
+    if (!parent?.side) {
+      // Show the chat so far, and make the copy only when the first side message is sent. Opening and
+      // closing the pane without a question then leaves no empty side chat behind.
+      set({ side: { ...emptyPane(), forkOf: source, entries: state.main.entries, route: state.main.route } })
+      return
+    }
     try {
       const fork = await api.fork(source)
       upsertSession(fork)
-      const parent = state.sessions.find((item) => item.id === source)
-      if (parent && parent.side !== fork.id) patchSession(source, { side: fork.id })
       set({ side: { ...emptyPane(), activeId: fork.id, loading: true } })
       await actions.open(fork.id, true, 'side')
+    } catch (error) { fail(error) }
+  },
+
+  /** Make the side chat that the side pane shows, then send its first message. */
+  async startSide(content: Block[]): Promise<void> {
+    const source = state.side?.forkOf
+    if (!source) return
+    try {
+      const fork = await api.fork(source)
+      upsertSession(fork)
+      patchSession(source, { side: fork.id })
+      if (state.side?.forkOf !== source) return // the pane closed or changed while the copy was made
+      setPane('side', { activeId: fork.id, forkOf: null })
+      actions.send(content, 'side')
     } catch (error) { fail(error) }
   },
 
@@ -555,6 +575,10 @@ export const actions = {
     if (!state.online) {
       toast('Jarvis is offline. Your message stays in the box.', 'error')
       return false
+    }
+    if (paneId === 'side' && !pane.activeId && pane.forkOf) {
+      void actions.startSide(content)
+      return true
     }
     if (pane.activeId ? state.busy[pane.activeId] : pendingRequest[paneId] !== null) {
       // A turn is running: steer it with this message. If the provider cannot be steered, the server
