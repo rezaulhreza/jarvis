@@ -1,0 +1,88 @@
+# Voice
+
+Jarvis can listen and speak without sending your voice anywhere. One command installs a small speech-to-text model and a natural-sounding voice on your computer. The web UI, the desktop app and the terminal use them, the Telegram bot understands voice messages with them, and all of it works offline.
+
+The built-in voice understands and speaks English. If you prefer a speech service, you can use one instead (see the last section).
+
+## Set it up
+
+1. Install Jarvis with the voice extra. The install script and `pip install -e ".[all]"` include it already. Otherwise run:
+
+   ```sh
+   pip install 'jarvis-ai-assistant[voice]'
+   ```
+
+2. Download the voice:
+
+   ```sh
+   jarvis voice setup
+   ```
+
+The set-up command shows each file and its size, and it downloads nothing until you say yes. The download is about 215 MB, and the files take about 345 MB in the `voice` folder of your data folder (`~/.jarvis/voice`). Jarvis checks every file against a checksum.
+
+When the download ends, Jarvis says a test sentence, transcribes it, and shows you what it heard and how long each step took. After that, Jarvis uses the built-in voice everywhere. You do not need to change your settings.
+
+The voice loads the first time you use it and then stays ready. While it is loaded, it uses about 1 GB of memory.
+
+To see what is installed and what Jarvis uses for speech, run `jarvis voice status`.
+
+## Hear the voice and pick one
+
+To hear the voice from the terminal, run:
+
+```sh
+jarvis voice say "Good morning. Your first meeting starts at ten."
+```
+
+Jarvis has seven voices: alba, anna, charles, eve, george, jane and michael. Alba is the default. To hear another one, add `--voice`:
+
+```sh
+jarvis voice say --voice george "Good morning."
+```
+
+To keep a voice, pick it under Voice and images in the settings of the web UI, or set it in your settings file:
+
+```yaml
+voice:
+  voice: george
+```
+
+To save the audio to a file in place of playing it, add `--out hello.wav`.
+
+## Voice in the terminal
+
+Press Ctrl+T and speak. Jarvis shows "listening" under the message box. When you pause for a second, Jarvis stops listening and puts your words into the message box. Edit them if you want to, then press Enter to send them. To stop early, press Ctrl+T again. A recording stops after two minutes.
+
+To hear the answers, type `/voice`. Jarvis then speaks each answer sentence by sentence while it writes it, and it skips code blocks. Press Esc to silence it, and type `/voice` again to turn spoken answers off.
+
+The first time you dictate, your system may ask whether the terminal can use the microphone.
+
+- On macOS, allow it in the dialog. If you said no before, turn on your terminal app in System Settings, Privacy & Security, Microphone.
+- On Windows, open Settings, Privacy & security, Microphone, and turn on "Let desktop apps access your microphone".
+- On Linux, Jarvis uses the sound system that desktop Linux has (PulseAudio, PipeWire or ALSA). If Jarvis cannot find a microphone, check that your user can use the sound devices.
+
+## The web UI and the desktop app
+
+The microphone button and voice mode use the built-in voice as soon as it is installed. Your browser asks once whether the page can use the microphone. Answers are spoken in the voice that you picked. If the built-in voice is not installed yet, the web UI tells you to run `jarvis voice setup`.
+
+## Use another speech service
+
+You can send speech to any server with the OpenAI speech endpoints, on your computer or in the cloud. Set a provider and a model in your settings file:
+
+```yaml
+voice:
+  stt: groq/whisper-large-v3
+  tts: openai/gpt-4o-mini-tts
+  voice: alloy
+```
+
+A setting with a provider and a model always wins over the built-in voice. To use the built-in voice again, remove the setting or set it to `local`. You can mix the two, for example a server for speech-to-text and the built-in voice for speech.
+
+## Licences
+
+The built-in voice is free. The models, the voices and the software that runs them cost nothing to download and use, and you need no account, key or paid plan. Jarvis downloads the models from their official locations. They are not part of Jarvis, and their own licences apply. Each licence below lets you use the files for any purpose, also commercially. The Creative Commons licence asks for credit to the authors, which this page gives.
+
+- Speech-to-text is Moonshine base, from Moonshine AI, under the MIT licence.
+- The voice is Pocket TTS, from Kyutai. Its weights are under the Creative Commons Attribution 4.0 licence (CC BY 4.0).
+- The voices come from Kyutai's voice set. Alba comes from its alba-mackenna recordings, and the other six are speakers from the VCTK corpus of the University of Edinburgh. All seven are under CC BY 4.0.
+- sherpa-onnx, which runs both models, is under the Apache 2.0 licence. PyAV, which reads browser and Telegram recordings, is under the BSD licence and includes FFmpeg under the LGPL. miniaudio, which uses the microphone and the speakers, is under the MIT licence.
