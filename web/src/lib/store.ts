@@ -15,7 +15,7 @@ export interface Toast { id: number; text: string; level: 'info' | 'error' }
 export type SettingsTab = 'models' | 'routing' | 'voice' | 'web' | 'computer' | 'connectors' | 'skills' | 'workflows' | 'knowledge' | 'memory' | 'usage'
 export type PaneId = 'main' | 'side'
 /** The panes on the right: the project's files, a browser for pages on this machine, a terminal. */
-export type ToolPane = 'files' | 'browser' | 'terminal' | 'info'
+export type ToolPane = 'files' | 'browser' | 'terminal' | 'info' | 'artifacts'
 
 export interface Pane {
   activeId: string | null
@@ -229,6 +229,11 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
     patch.context = event.context as Context
   }
   setPane(id, patch)
+  if (event.type === 'tool.result' && !event.is_error && pane.activeId) {
+    // A new artifact opens in the Artifacts pane (lib/artifacts.ts listens), as it is made, not when a chat loads.
+    const made = next.items.find((item) => item.kind === 'tool' && item.id === event.id && item.name === 'artifact')
+    if (made) window.dispatchEvent(new CustomEvent('jarvis:artifact', { detail: { sessionId: pane.activeId, tool: made } }))
+  }
 }
 
 /**
@@ -300,6 +305,12 @@ function handle(event: ServerEvent): void {
       && !paneIds().some((id) => state[id]?.activeId === session.parent || state[id]?.activeId === session.id)) {
       // A session finished while neither it nor its chat is open: its report waits in the chat.
       toast(`The session "${session.title}" ${session.run === 'done' ? 'finished' : session.run === 'stopped' ? 'was stopped' : 'failed'}. Its report is in its chat.`)
+    }
+    if (!session.busy && wasBusy && !paneIds().some((id) => state[id]?.activeId === session.id)) {
+      // A turn ended in a chat that no pane follows: its row stops showing "running".
+      const busy = { ...state.busy }
+      delete busy[session.id]
+      set({ busy })
     }
     if (session.busy && !wasBusy) {
       // Jarvis started a turn in this chat itself (a session's report came back): follow it where it is shown.
@@ -535,9 +546,9 @@ export const actions = {
     if (!source) return toast('Send a message first. A side chat starts as a copy of this chat.')
     const parent = state.sessions.find((item) => item.id === source) ?? state.known[source]
     if (!parent?.side) {
-      // Show the chat so far, and make the copy only when the first side message is sent. Opening and
-      // closing the pane without a question then leaves no empty side chat behind.
-      set({ side: { ...emptyPane(), forkOf: source, entries: state.main.entries, route: state.main.route } })
+      // An empty pane: the side chat knows the main chat, but shows only its own messages. The copy is made
+      // when the first side message is sent, so opening and closing the pane leaves no empty side chat behind.
+      set({ side: { ...emptyPane(), forkOf: source, route: state.main.route } })
       return
     }
     try {
@@ -758,6 +769,15 @@ export const actions = {
     try {
       upsertSession(await api.renameSession(id, title))
     } catch (error) { fail(error) }
+  },
+
+  /** The user looked at a chat: its news is read and its unread mark goes, in every UI. */
+  async seen(id: string): Promise<void> {
+    const known = state.known[id]
+    if (known) patchSession(id, { seen_at: Math.max(known.finished_at ?? 0, known.seen_at ?? 0), unread: false })
+    try {
+      upsertSession(await api.seen(id))
+    } catch { /* it was deleted, or Jarvis is offline; the dot stays until the next look */ }
   },
 
   /** Pin, mark as unread, archive or move a chat. An archived chat leaves the main pane. */

@@ -226,6 +226,7 @@
 
 @keyframes pulse-dot { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 .pulse { animation: pulse-dot 1.2s ease-in-out infinite; }
+.pulse-slow { animation: pulse-dot 2.4s ease-in-out infinite; }
 /* Three dots that rise in turn while Jarvis works. */
 .working-dots { display: inline-flex; gap: 3px; align-items: center; }
 .working-dots span { width: 4px; height: 4px; border-radius: 9999px; background: var(--accent); animation: pulse-dot 1.2s ease-in-out infinite; }
@@ -245,7 +246,7 @@
 [data-voice-reading] .prose, [data-voice-reading] .prose * { color: var(--muted); }
 
 @media (prefers-reduced-motion: reduce) {
-  .pulse, .spin, .pop, .voice-trace, .working-dots span { animation: none; }
+  .pulse, .pulse-slow, .spin, .pop, .voice-trace, .working-dots span { animation: none; }
   * { scroll-behavior: auto !important; transition: none !important; }
 }
 

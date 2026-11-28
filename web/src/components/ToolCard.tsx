@@ -6,8 +6,8 @@ import { duration, toolTitle } from '../lib/format'
 import { actions, usePane, usePaneId } from '../lib/store'
 import type { ToolImage, ToolItem } from '../lib/types'
 import { CopyButton } from './Markdown'
-import { OpenWrittenPicture, Picture } from './Preview'
-import { isImagePath } from '../lib/preview'
+import { ArtifactCard } from './Artifacts'
+import { OpenWrittenFile, Picture } from './Preview'
 import { RunList } from './Sessions'
 
 function Diff({ text }: { text: string }) {
@@ -33,6 +33,8 @@ function Diff({ text }: { text: string }) {
 
 const SUB_AGENTS = new Set(['delegate', 'Agent', 'Task'])
 const WRITERS = new Set(['write_file', 'edit_file', 'Write', 'Edit'])
+// Files whose preview shows more than the diff does: pictures, pages, Markdown, tables, Word files.
+const PREVIEWABLE = /\.(png|jpe?g|gif|webp|svg|html?|md|markdown|csv|tsv|xlsx|docx)$/i
 
 /** Pictures a tool returned, as small thumbnails. One opens full size. */
 function Pictures({ images }: { images: ToolImage[] }) {
@@ -113,8 +115,13 @@ function StatusIcon({ status }: { status: ToolItem['status'] }) {
   return <Loader2 size={14} className="spin text-accent" aria-label="Running" />
 }
 
-/** One tool call: a row that says what ran, and opens to the arguments, output, diff or image. */
+/** One tool call: a row that says what ran, and opens to the arguments, output, diff or image. An artifact is a card. */
 export const ToolCard = memo(function ToolCard({ tool }: { tool: ToolItem }) {
+  const sessionId = usePane((pane) => pane.activeId)
+  return tool.name === 'artifact' ? <ArtifactCard tool={tool} sessionId={sessionId} /> : <ToolRow tool={tool} />
+})
+
+const ToolRow = memo(function ToolRow({ tool }: { tool: ToolItem }) {
   const [open, setOpen] = useState(false)
   const waiting = tool.status === 'waiting'
   const expanded = open || waiting
@@ -122,7 +129,7 @@ export const ToolCard = memo(function ToolCard({ tool }: { tool: ToolItem }) {
   const sessionId = usePane((pane) => pane.activeId)
   // A picture Jarvis wrote or edited (an SVG, say) can be opened as a picture, not only read as a diff.
   const writtenPath = tool.status === 'ok' && WRITERS.has(tool.name) ? String(tool.input?.path ?? tool.meta.path ?? '') : ''
-  const written = writtenPath && isImagePath(writtenPath) ? writtenPath : ''
+  const written = writtenPath && PREVIEWABLE.test(writtenPath) ? writtenPath : ''
   // A sub-agent reports its steps as output; show the last few while it works.
   const agent = SUB_AGENTS.has(tool.name)
   const lines = tool.status === 'running' && tool.output ? tool.output.trimEnd().split('\n') : []
@@ -180,7 +187,7 @@ export const ToolCard = memo(function ToolCard({ tool }: { tool: ToolItem }) {
           )}
           {waiting && <Approval tool={tool} />}
           {tool.meta.diff && <div className="mt-2"><Diff text={tool.meta.diff} /></div>}
-          {written && sessionId && <OpenWrittenPicture sessionId={sessionId} path={written} />}
+          {written && sessionId && <OpenWrittenFile sessionId={sessionId} path={written} />}
           {tool.meta.image_path && (
             <a href={api.fileUrl(tool.meta.image_path)} target="_blank" rel="noreferrer" className="mt-2 block">
               <img src={api.fileUrl(tool.meta.image_path)} alt="Generated image" className="max-h-96 rounded-md border border-line" />

@@ -182,6 +182,7 @@ class Request:
     state: dict[str, Any] = field(default_factory=dict)
     approve: ApproveFn | None = None
     extra_tools: list[Any] = field(default_factory=list)  # Tool objects a provider may host
+    plain: bool = False  # only an answer in text: no tools, and none of the user's agent set-up
 
 
 @dataclass(slots=True)

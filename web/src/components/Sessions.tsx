@@ -1,7 +1,8 @@
 import { memo, useEffect, useState } from 'react'
 import { AlertCircle, Check, ChevronRight, CircleDashed, Loader2 } from 'lucide-react'
 import clsx from 'clsx'
-import { runLabel } from '../lib/format'
+import { chatDot, runLabel } from '../lib/format'
+import type { ChatDotKind } from '../lib/format'
 import { actions, usePane, useStore } from '../lib/store'
 import type { RunItem, RunState, ToolItem, UserEntry } from '../lib/types'
 
@@ -9,12 +10,26 @@ import type { RunItem, RunState, ToolItem, UserEntry } from '../lib/types'
 // delegate call, and the task list the model keeps.
 
 const DOT: Record<RunState, string> = {
-  running: 'bg-accent pulse', waiting: 'bg-warn', done: 'bg-ok', error: 'bg-danger', stopped: 'bg-line-strong',
+  running: 'bg-muted pulse-slow', waiting: 'bg-warn', done: 'bg-ok', error: 'bg-danger', stopped: 'bg-line-strong',
 }
 
 /** The state of a session as a small dot. Its words are the label, for screen readers and on hover. */
 export function StateDot({ run, className }: { run: RunState; className?: string }) {
   return <span role="img" aria-label={runLabel(run)} title={runLabel(run)} className={clsx('inline-block h-2 w-2 shrink-0 rounded-full', DOT[run], className)} />
+}
+
+const CHAT_DOT: Record<ChatDotKind, { color: string; label: string }> = {
+  running: { color: 'bg-muted pulse-slow', label: 'Running' },
+  waiting: { color: 'bg-warn', label: 'Needs you' },
+  error: { color: 'bg-danger', label: 'Ended with an error' },
+  unread: { color: 'bg-accent', label: 'Unread' },
+  done: { color: 'bg-ok', label: 'Finished, not opened yet' },
+}
+
+/** The dot of a chat or a session in the chat list and on its card (see chatDot). */
+export function ChatDot({ kind, className }: { kind: ChatDotKind; className?: string }) {
+  const { color, label } = CHAT_DOT[kind]
+  return <span role="img" aria-label={label} title={label} className={clsx('inline-block h-2 w-2 shrink-0 rounded-full', color, className)} />
 }
 
 /** The first sentence of a task, for the line that introduces a session. */
@@ -40,8 +55,11 @@ export const SessionCard = memo(function SessionCard({ tool }: { tool: ToolItem 
   const prompt = String(tool.input?.prompt ?? '')
   const failed = tool.status === 'error'
   const run: RunState = failed ? 'error' : session?.run ?? 'running'
+  const loading = Boolean(id && !session) // the card shows no state until the session's row is here
+  const dot = failed ? 'error' : loading ? null : chatDot(session, run === 'running')
   const status = failed ? tool.output || 'The session did not start.'
     : !id ? 'Starting…'
+      : loading ? '\u00a0'
       : run === 'running' ? session?.activity || 'Working…'
         : run === 'waiting' ? 'Waiting for you: open it to answer'
           : run === 'done' ? 'Finished. Its report is in this chat.'
@@ -55,7 +73,7 @@ export const SessionCard = memo(function SessionCard({ tool }: { tool: ToolItem 
       <button type="button" disabled={!id} onClick={() => id && void actions.openSide(id)} aria-label={`Open the session ${title}`}
         className={clsx('flex w-full min-w-0 items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-left',
           id && 'hover:border-line-strong', shown && 'border-line-strong')}>
-        <StateDot run={run} />
+        {dot ? <ChatDot kind={dot} /> : <span className="inline-block h-2 w-2 shrink-0" aria-hidden />}
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[13.5px] font-medium">{title}</span>
           <span className={clsx('block truncate text-[12.5px]', failed ? 'text-danger' : 'text-muted')} aria-live="polite">{status}</span>

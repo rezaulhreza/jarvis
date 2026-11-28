@@ -60,3 +60,7 @@ LEARNING.md
 NOTES.md
 TODO.md
 test-prompts.md
+
+# Claude Code: local preview configs and agent worktrees
+.claude/launch.json
+.claude/worktrees/

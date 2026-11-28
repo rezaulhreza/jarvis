@@ -2,10 +2,16 @@
 // A file is shown only when the server serves it (GET /api/sessions/{id}/file); nothing is guessed.
 
 import { useSyncExternalStore } from 'react'
-import { toast } from './store'
+import { chatSource, fileUrl } from './files'
+import type { PreviewSource } from './files'
 
-interface ViewerState { pictures: string[]; index: number; text: { title: string; body: string; note?: string } | null }
-let viewer: ViewerState = { pictures: [], index: 0, text: null }
+export { fileUrl }
+
+interface ViewerState {
+  pictures: string[]; index: number; text: { title: string; body: string; note?: string; markdown?: boolean } | null
+  file: PreviewSource | null // a file of the chat, in the preview
+}
+let viewer: ViewerState = { pictures: [], index: 0, text: null, file: null }
 const listeners = new Set<() => void>()
 export function setViewer(patch: Partial<ViewerState>): void {
   viewer = { ...viewer, ...patch }
@@ -23,14 +29,11 @@ export function openPicture(from: HTMLElement): void {
 }
 
 /** Show a text: the text of an attached document, or a text file. */
-export function openText(title: string, body: string, note?: string): void { setViewer({ text: { title, body, note } }) }
+export function openText(title: string, body: string, note?: string, markdown = false): void { setViewer({ text: { title, body, note, markdown } }) }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i
-const PDF = /\.pdf$/i
+const OTHER = /\.(pdf|mp4|m4v|webm|mov|mp3|wav|m4a|ogg|xlsx|xls|docx)$/i
 const TEXT = /\.(txt|md|markdown|json|csv|tsv|log|ya?ml|toml|xml|ini|cfg|conf|py|ts|tsx|js|jsx|css|html?|sh|rs|go|java|rb|php|c|h|cpp|swift|kt|sql)$/i
-const TEXT_LIMIT = 200_000
-
-export const fileUrl = (sessionId: string, path: string) => `/api/sessions/${sessionId}/file?path=${encodeURIComponent(path)}`
 export const isImagePath = (path: string) => IMAGE.test(path)
 
 /** Paths in an answer that could be previewed: in inline code, or written out with a folder. */
@@ -39,7 +42,7 @@ export function filePaths(text: string): string[] {
   const add = (raw: string) => {
     const path = raw.trim().replace(/[.,;:)]+$/, '')
     if (path.length < 3 || path.length > 400 || /\s/.test(path) || /^https?:/i.test(path)) return
-    if (IMAGE.test(path) || PDF.test(path) || TEXT.test(path)) found.add(path)
+    if (IMAGE.test(path) || OTHER.test(path) || TEXT.test(path)) found.add(path)
   }
   for (const match of text.matchAll(/`([^`\n]+)`/g)) add(match[1])
   for (const match of text.replace(/```[\s\S]*?```/g, ' ').matchAll(/(?:^|[\s(])((?:~|\.{1,2})?\/[^\s`'"()<>]+|[A-Za-z]:\\[^\s`'"()<>]+)/g)) add(match[1])
@@ -64,18 +67,5 @@ export function check(url: string): Promise<boolean> {
   return answer
 }
 
-export async function openFile(url: string, name: string): Promise<void> {
-  if (PDF.test(name)) {
-    window.open(url, '_blank', 'noopener') // the browser's own PDF viewer
-    return
-  }
-  try {
-    const response = await fetch(url)
-    if (!response.ok) throw new Error('missing')
-    const text = await response.text()
-    openText(name, text.slice(0, TEXT_LIMIT), text.length > TEXT_LIMIT ? 'This shows the start of the file.' : undefined)
-  } catch {
-    toast('The file is not there any more.', 'error')
-  }
-}
-
+/** Open a file of the chat in the preview. */
+export function openChatFile(sessionId: string, path: string): void { setViewer({ file: chatSource(sessionId, path) }) }

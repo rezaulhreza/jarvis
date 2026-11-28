@@ -16,6 +16,14 @@ from .types import Block, Message
 _NOTE_LIMIT = 2000
 
 
+def one_line(arguments: dict[str, Any]) -> str:
+    """The argument that says what a tool call is about, on one line."""
+    for key in ("command", "path", "file_path", "pattern", "query", "url", "name", "description"):
+        if isinstance(arguments.get(key), str):
+            return " ".join(arguments[key].split())[:120]
+    return ""
+
+
 def split_steps(blocks: list[Block]) -> list[tuple[list[Block], list[Block]]]:
     """Split one assistant turn into (assistant blocks, client tool results) steps.
 

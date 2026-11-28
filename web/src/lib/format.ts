@@ -1,4 +1,4 @@
-import type { RunState, ToolItem } from './types'
+import type { RunState, Session, ToolItem } from './types'
 
 /** Read what can be read from JSON that is still being streamed. */
 export function partialJson(text: string): Record<string, unknown> | null {
@@ -68,6 +68,9 @@ export function toolTitle(tool: ToolItem): { label: string; summary: string; det
   const text = (key: string) => (typeof input[key] === 'string' ? (input[key] as string).trim() : '')
   if (SHELLS.has(tool.name) && text('description')) {
     return { label: toolLabel(tool.name), summary: text('description'), detail: oneLine(text('command')), plain: true }
+  }
+  if ((tool.name === 'Agent' || tool.name === 'Task') && text('description')) {
+    return { label: toolLabel(tool.name), summary: text('description'), detail: '', plain: true }
   }
   if (tool.name === 'job') {
     return { label: 'Background command', summary: input.stop ? 'Stopped it' : 'Read its new output', detail: '', plain: true }
@@ -173,3 +176,20 @@ const RUN_LABEL: Record<RunState, string> = { running: 'Running', waiting: 'Need
 
 /** The words for the state of a session another chat started. */
 export const runLabel = (run: RunState): string => RUN_LABEL[run]
+
+/**
+ * The dot of a side session (in its sidebar row and on its card) or of a chat. Not used for side chats. Grey while it runs, amber while it needs the
+ * user, red for an error, blue when the user marked it unread, green for a finished turn the user has not opened.
+ * No dot once the user has seen it.
+ */
+export type ChatDotKind = 'running' | 'waiting' | 'error' | 'unread' | 'done'
+
+export function chatDot(session: Session | undefined, busy: boolean): ChatDotKind | null {
+  if (session?.run === 'waiting' || (busy && session?.waiting)) return 'waiting'
+  if (busy || session?.run === 'running') return 'running'
+  if (!session) return null
+  const news = (session.finished_at ?? 0) > (session.seen_at ?? 0)
+  if (news && (session.ended === 'error' || session.run === 'error')) return 'error'
+  if (session.unread) return 'unread'
+  return news ? 'done' : null
+}

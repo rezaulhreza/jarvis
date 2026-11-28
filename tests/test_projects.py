@@ -305,7 +305,10 @@ def test_pick_folder_returns_the_chosen_folder_or_none():
     api._window = FakeWindow("/as/text")
     assert api.pick_folder() == "/as/text"
     # pywebview gives the page every public method, so these must be the only ones (open_page takes local pages only).
-    assert [name for name in dir(api) if not name.startswith("_")] == ["open_page", "pick_folder"]
+    assert [name for name in dir(api) if not name.startswith("_")] == [
+        "browser_go", "browser_hide", "browser_info", "browser_open", "browser_place", "browser_state",
+        "cookie_clear", "cookie_import", "cookie_sites", "cookie_sources", "open_in_browser", "open_page",
+        "pick_folder", "save_file"]
 
 
 def test_folder_dialog_constant_matches_the_installed_pywebview():

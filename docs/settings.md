@@ -23,7 +23,7 @@ jarvis config set openai api_key
 
 ## Extra models for one job
 
-Under `chat` in the settings file, you can name other models for some jobs, each as `provider/model`. The `vision` model describes images for a chat model that cannot see them. The `fast` model writes summaries. `fallbacks` is a list of models to try in order when the main model fails.
+Under `chat` in the settings file, you can name other models for some jobs, each as `provider/model`. The `vision` model describes images for a chat model that cannot see them. The `fast` model writes summaries and chat titles. `fallbacks` is a list of models to try in order when the main model fails.
 
 ## Personas
 

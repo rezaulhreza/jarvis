@@ -132,13 +132,79 @@ def test_fork_endpoint(client):
         session_id = collect(socket)[0]["session"]["id"]
     copy = client.post(f"/api/sessions/{session_id}/fork").json()
     assert copy["id"] != session_id and copy["title"].startswith("Side:") and copy["side_of"] == session_id
-    assert len(client.get(f"/api/sessions/{copy['id']}").json()["messages"]) == 2
+    assert client.get(f"/api/sessions/{copy['id']}").json()["messages"] == []  # the copy itself is not shown
     assert client.post("/api/sessions/nope/fork").status_code == 404
     assert client.post(f"/api/sessions/{session_id}/fork").json()["id"] == copy["id"]  # one side chat per chat
     listed = [row["id"] for row in client.get("/api/sessions").json()["sessions"]]
     assert session_id in listed and copy["id"] not in listed
     assert client.delete(f"/api/sessions/{session_id}").json()["ok"]
     assert client.get(f"/api/sessions/{copy['id']}").status_code == 404  # the side chat goes with its chat
+
+
+def test_side_chat_shows_only_its_own_messages_and_the_model_gets_the_copy(client):
+    script(client, [say("Main answer.")])
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "send", "content": [{"type": "text", "text": "main question"}]})
+        session_id = collect(socket)[0]["session"]["id"]
+    side = client.post(f"/api/sessions/{session_id}/fork").json()
+    copied = client.services.store.messages(side["id"])
+    assert client.services.store.session(side["id"])["state"]["fork_after"] == copied[-1]["id"]
+    # Only the copy: the side chat is not shown under its chat yet.
+    parent = next(row for row in client.get("/api/sessions").json()["sessions"] if row["id"] == session_id)
+    assert parent["side"] is None
+    assert client.get(f"/api/sessions/{session_id}").json()["session"]["side"] is None
+
+    provider = script(client, [say("Side answer.")])
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "send", "session_id": side["id"], "content": [{"type": "text", "text": "side question"}]})
+        collect(socket)
+    sent = [block["text"] for message in provider.requests[0].messages for block in message["content"] if block.get("text")]
+    assert "main question" in sent and "Main answer." in sent and "side question" in sent  # the model has the context
+    shown = client.get(f"/api/sessions/{side['id']}").json()["messages"]
+    assert [m["role"] for m in shown] == ["user", "assistant"] and shown[0]["content"][0]["text"] == "side question"
+    parent = next(row for row in client.get("/api/sessions").json()["sessions"] if row["id"] == session_id)
+    assert parent["side"] == side["id"]
+    assert client.post(f"/api/sessions/{session_id}/fork").json()["id"] == side["id"]  # reopening finds the same one
+    main = client.get(f"/api/sessions/{session_id}").json()["messages"]
+    assert [m["content"][0]["text"] for m in main if m["role"] == "user"] == ["main question"]
+
+
+def test_seen_state_is_kept_on_the_server(client):
+    script(client, [say("Done.")])
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "send", "content": [{"type": "text", "text": "hi"}]})
+        events = collect(socket)
+        session_id = events[0]["session"]["id"]
+    row = client.get(f"/api/sessions/{session_id}").json()["session"]
+    assert row["ended"] == "end" and row["finished_at"] > row["seen_at"] == 0  # news the user has not seen
+    assert client.patch(f"/api/sessions/{session_id}", json={"unread": True}).json()["unread"] is True
+    seen = client.post(f"/api/sessions/{session_id}/seen").json()
+    assert seen["seen_at"] >= seen["finished_at"] and seen["unread"] is False
+    listed = next(r for r in client.get("/api/sessions").json()["sessions"] if r["id"] == session_id)
+    assert listed["seen_at"] == seen["seen_at"] and listed["updated_at"] == row["updated_at"]  # seeing does not move it
+    assert client.post("/api/sessions/nope/seen").status_code == 404
+
+    script(client, [RuntimeError("boom")])
+    with client.websocket_connect("/ws") as socket:
+        socket.send_json({"type": "send", "session_id": session_id, "content": [{"type": "text", "text": "again"}]})
+        collect(socket)
+    row = client.get(f"/api/sessions/{session_id}").json()["session"]
+    assert row["ended"] == "error" and row["finished_at"] > row["seen_at"]
+
+
+def test_seen_columns_are_added_to_an_old_database(tmp_path):
+    import sqlite3
+
+    from jarvis.runtime.store import Store
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL, "
+               "updated_at REAL NOT NULL, provider TEXT, model TEXT, cwd TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '{}')")
+    db.execute("INSERT INTO sessions (id, created_at, updated_at) VALUES ('old', 1, 1)")
+    db.commit()
+    db.close()
+    session = Store(path).session("old")
+    assert session["finished_at"] == 0 and session["seen_at"] == 0 and session["ended"] is None  # no dot for old chats
 
 
 def test_undo_endpoint_restores_files_and_refuses_during_a_turn(client, tmp_path):

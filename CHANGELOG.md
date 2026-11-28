@@ -7,8 +7,12 @@
 - Jarvis can start separate sessions that work at the same time. Each session shows as a card in the chat with what it does now, and as a row under its chat in the sidebar. When a session finishes, its report reaches the chat that started it.
 - A task list shows Jarvis's plan while it works, and the footer shows how long the turn runs and how many tokens it used.
 - The web UI and the desktop app have panes for the project's files, a browser for pages on your computer, a terminal, and an info panel with the folder, branch, context use and connectors. Ctrl+Shift+F, Ctrl+Shift+B and Ctrl+J open them (Cmd on a Mac).
+- In the desktop app on macOS, the Browser pane opens any site. It can import the sign-in cookies of the sites you choose from Chrome, Brave, Edge, Arc and other Chromium browsers, Firefox or Safari. In the web UI, other sites open in a new tab.
 - Each chat in the sidebar has a menu: pin, mark as unread, rename, fork, move to a section of your own, archive and delete. A chat that links to GitHub pull requests shows how many.
+- A new chat gets a short name by itself shortly after your first message. A name you give a chat stays. Set `chat.auto_title: false` to keep the first message as the name.
 - Your own messages have a copy button.
+- Files open in a preview: pictures, video, audio, PDF, web pages (in a sandbox, with their source), Markdown, code, CSV and Excel files with their sheets, and Word files. The preview works in the Files pane and for files in a chat.
+- Jarvis can make artifacts: a web page or app, an SVG, a diagram, a document, a table or a program, shown in an Artifacts pane beside the chat. An update is a new version, and each artifact can be copied, saved to a file or opened in the browser.
 - Jarvis saves and updates what it remembers about you from your chats. Each change shows in the chat and can be undone. Set `memory.auto: false` to save only when you ask.
 - Jarvis works with all of Google Workspace (Gmail, Calendar, Drive, Docs, Sheets, Tasks, contacts and more) through the `gws` command-line tool, as well as Google's own `gwscli`. `jarvis google setup` connects it.
 - The Connectors page shows Telegram and Google Workspace with their state and the command that sets them up.
