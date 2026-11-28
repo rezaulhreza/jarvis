@@ -4,6 +4,8 @@
 
 ### New
 
+- Claude's own sub-agents show as rows in the chat while they work. A row opens to show the sub-agent's steps and its result, and stays after you reopen the chat.
+- A side session shows its state as a dot: grey while it runs, green when it has finished and reported, blue when you mark it unread, and none once you open it.
 - Jarvis can start separate sessions that work at the same time. Each session shows as a card in the chat with what it does now, and as a row under its chat in the sidebar. When a session finishes, its report reaches the chat that started it.
 - A task list shows Jarvis's plan while it works, and the footer shows how long the turn runs and how many tokens it used.
 - The web UI and the desktop app have panes for the project's files, a browser for pages on your computer, a terminal, and an info panel with the folder, branch, context use and connectors. Ctrl+Shift+F, Ctrl+Shift+B and Ctrl+J open them (Cmd on a Mac).
@@ -27,7 +29,7 @@
 - The desktop app on macOS no longer quits when you open the camera. It also asks for permission before it uses speech recognition, screen capture or other apps.
 - Closing a project on the new chat screen hides it from the recent list only. The project stays in the sidebar.
 - Jarvis stops the programs it starts to read an agent's models, also after an error.
-- The side chat button no longer leaves a copy of the chat in the sidebar when you ask nothing. The copy is made when you send the first side message.
+- A side chat opens empty, like a new chat, but it knows the chat it came from. The copy is made when you send the first side message, so opening one and asking nothing leaves nothing behind.
 - `jarvis -p` waits for the sessions a chat starts and prints the chat's answer to their reports.
 
 ## 1.0.0
