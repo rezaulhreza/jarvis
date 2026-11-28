@@ -7,6 +7,7 @@ from typing import Any
 
 from ..llm import Registry
 from . import code_tool, computer, media
+from .artifacts import Artifacts, artifact_tool
 from .checkpoints import Checkpoints
 from .config import Settings, data_dir, ensure_dirs, package_config_dir
 from .connectors import Connectors
@@ -29,6 +30,7 @@ class Services:
                              package_config_dir() / "skills")
         self.workflows = Workflows(self.root / "workflows")
         self.checkpoints = Checkpoints(self.root / "checkpoints")  # undo records for file changes
+        self.artifacts = Artifacts(self.root / "artifacts")  # what the artifact tool saves, one folder per chat
         self._knowledge: Any = None
         self.connectors = Connectors(self.settings.section("connectors"))
 
@@ -163,6 +165,7 @@ class Services:
                                   "description": {**string, "description": "One line: what it does and when to use it"},
                                   "body": string}, ["action", "name"]),
                           "edit", skill_manage, hosted=True))
+        tools.append(artifact_tool(self.artifacts, session_id))
         if self._has_knowledge():
             tools.append(Tool("search_knowledge", "Search the user's own documents in the knowledge base.",
                               schema({"query": string}, ["query"]), "safe", search_knowledge, hosted=True))

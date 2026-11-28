@@ -14,6 +14,8 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -27,8 +29,9 @@ class WindowApi:
     pywebview exposes the public methods only, so the window itself stays out of reach.
     """
 
-    def __init__(self, folder_dialog: int, webview: Any = None):
+    def __init__(self, folder_dialog: int, webview: Any = None, save_dialog: int | None = None):
         self._folder_dialog = folder_dialog
+        self._save_dialog = save_dialog
         self._webview = webview
         self._window: Any = None
 
@@ -38,6 +41,21 @@ class WindowApi:
             return False
         self._webview.create_window(urlparse(url).netloc, url, width=1100, height=760)
         return True
+
+    def open_in_browser(self, url: str) -> bool:
+        """Open a page of this machine (an artifact, a file preview) in the system's own browser."""
+        return local_page(url) and bool(webbrowser.open(str(url)))
+
+    def save_file(self, name: str, text: str) -> str | None:
+        """Save a text (an artifact) where the user picks in the system's save dialog. The path, or None."""
+        if self._window is None or self._save_dialog is None:
+            return None
+        chosen = self._window.create_file_dialog(self._save_dialog, save_filename=Path(str(name)).name)
+        if not chosen:
+            return None
+        path = Path(chosen if isinstance(chosen, str) else chosen[0])
+        path.write_text(str(text), encoding="utf-8")
+        return str(path)
 
     def pick_folder(self) -> str | None:
         """Open the system's own folder dialog. The chosen folder, or None when the user cancels."""
@@ -62,6 +80,12 @@ def _folder_dialog(webview: Any) -> int:
     """The folder dialog type: ``FileDialog.FOLDER`` in pywebview 5 and later, ``FOLDER_DIALOG`` before."""
     kind = getattr(webview, "FileDialog", None)
     return int(kind.FOLDER) if kind is not None else int(webview.FOLDER_DIALOG)
+
+
+def _save_dialog(webview: Any) -> int | None:
+    """The save dialog type, the same way. None when this pywebview has none: saving then downloads."""
+    value = getattr(getattr(webview, "FileDialog", None), "SAVE", None) or getattr(webview, "SAVE_DIALOG", None)
+    return int(value) if value is not None else None
 
 
 def _free_port() -> int:
@@ -178,7 +202,7 @@ def launch(port: int = 0, cwd: str | None = None) -> None:
             time.sleep(0.1)
     else:
         raise RuntimeError("The local server did not start.")
-    api = WindowApi(_folder_dialog(webview), webview)
+    api = WindowApi(_folder_dialog(webview), webview, _save_dialog(webview))
     api._window = webview.create_window(f"Jarvis {__version__}", url, width=1240, height=820, min_size=(720, 520),
                                         text_select=True, js_api=api)
     _download_voice(api._window, f"Jarvis {__version__}")

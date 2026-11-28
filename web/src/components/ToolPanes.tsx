@@ -1,23 +1,27 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { ArrowLeft, ChevronRight, ExternalLink, File, Folder, FolderOpen, Globe, Info, PanelRight, RotateCw, SquareTerminal, X } from 'lucide-react'
+import { AppWindow, ArrowLeft, ChevronRight, ExternalLink, File, Folder, FolderOpen, Globe, Info, PanelRight, RotateCw, SquareTerminal, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, ApiError } from '../lib/api'
-import type { ChatInfo, FileText, FileTree } from '../lib/api'
+import type { ChatInfo, FileTree } from '../lib/api'
+import { folderKey, folderSource, openInBrowser } from '../lib/files'
 import { compactNumber, shortPath } from '../lib/format'
 import { actions, useStore } from '../lib/store'
 import type { ToolPane } from '../lib/store'
 import { Menu } from './Menu'
+import { ArtifactsPane } from './Artifacts'
+import { FilePreview } from './FilePreview'
 
 // The panes on the right of the chat: Files, Browser and Terminal. Each works in the folder of the open chat.
 
 const TerminalPane = lazy(() => import('./Terminal'))
 
-const TITLES: Record<ToolPane, string> = { files: 'Files', browser: 'Browser', terminal: 'Terminal', info: 'Info' }
-const ICONS = { files: FolderOpen, browser: Globe, terminal: SquareTerminal, info: Info }
+const TITLES: Record<ToolPane, string> = { files: 'Files', browser: 'Browser', terminal: 'Terminal', info: 'Info', artifacts: 'Artifacts' }
+const ICONS = { files: FolderOpen, browser: Globe, terminal: SquareTerminal, info: Info, artifacts: AppWindow }
+const DETAILS: Partial<Record<ToolPane, string>> = { info: 'Folder, context use and connectors', artifacts: 'Pages, diagrams and documents Jarvis made' }
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 const SHORTCUTS: Record<ToolPane, string> = isMac
-  ? { files: '⇧⌘F', browser: '⇧⌘B', terminal: '⌘J', info: '' }
-  : { files: 'Ctrl+Shift+F', browser: 'Ctrl+Shift+B', terminal: 'Ctrl+J', info: '' }
+  ? { files: '⇧⌘F', browser: '⇧⌘B', terminal: '⌘J', info: '', artifacts: '' }
+  : { files: 'Ctrl+Shift+F', browser: 'Ctrl+Shift+B', terminal: 'Ctrl+J', info: '', artifacts: '' }
 
 /** The folder the panes work in: the open chat's, else the open project, else the folder Jarvis started in. */
 function usePaneFolder(): string | null {
@@ -34,8 +38,8 @@ export function PaneLauncher() {
   return (
     <Menu open={open} onOpen={setOpen} below label="Open a pane" value={current ?? ''}
       onPick={(value) => actions.toggleTool(value as ToolPane)}
-      options={(['files', 'browser', 'terminal', 'info'] as ToolPane[]).map((kind) => ({ value: kind, label: TITLES[kind],
-        detail: SHORTCUTS[kind] || 'Folder, context use and connectors' }))}>
+      options={(['files', 'browser', 'terminal', 'artifacts', 'info'] as ToolPane[]).map((kind) => ({ value: kind, label: TITLES[kind],
+        detail: SHORTCUTS[kind] || DETAILS[kind] || '' }))}>
       <PanelRight size={16} aria-hidden />
     </Menu>
   )
@@ -81,37 +85,23 @@ function Leaf({ root, entry, depth, onOpen }: { root: string; entry: FileTree['e
 }
 
 function Viewer({ root, path }: { root: string; path: string }) {
-  const [file, setFile] = useState<FileText | null>(null)
-  const [error, setError] = useState('')
+  const [key, setKey] = useState<{ key: string } | { error: string } | null>(null)
   useEffect(() => {
     let live = true // the viewer is keyed by the file, so a new file starts with empty state
-    api.readFile(root, path).then((found) => { if (live) setFile(found) })
-      .catch((problem) => { if (live) setError(problem instanceof ApiError ? problem.message : String(problem)) })
+    folderKey(root).then((found) => { if (live) setKey({ key: found }) })
+      .catch((problem) => { if (live) setKey({ error: problem instanceof ApiError ? problem.message : String(problem) }) })
     return () => { live = false }
-  }, [root, path])
-  const lines = file && !file.binary ? file.text.split('\n') : []
+  }, [root])
+  const source = key && 'key' in key ? folderSource(root, key.key, path) : null
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line px-1.5">
         <button type="button" className="icon-btn !h-7 !w-7" aria-label="Back to the file list" onClick={() => actions.openFile(null)}><ArrowLeft size={15} /></button>
         <span className="mono min-w-0 flex-1 truncate text-[12.5px]" title={path}>{path}</span>
+        <button type="button" className="icon-btn !h-7 !w-7" aria-label="Open in the browser" title="Open in the browser" disabled={!source}
+          onClick={() => source && openInBrowser(source.raw)}><ExternalLink size={14} /></button>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto bg-sunken">
-        {error && <p className="px-3 py-2 text-[13px] text-danger">{error}</p>}
-        {!file && !error && <p className="px-3 py-2 text-[13px] text-muted">Loading…</p>}
-        {file?.binary && <p className="px-3 py-2 text-[13px] text-muted">This file is not text, so it is not shown here.</p>}
-        {lines.length > 0 && (
-          <pre className="mono py-2 text-[12.5px] leading-[1.55]">
-            {lines.map((line, index) => (
-              <div key={index} className="flex">
-                <span className="w-12 shrink-0 select-none pr-3 text-right text-muted">{index + 1}</span>
-                <span className="whitespace-pre pr-3">{line || ' '}</span>
-              </div>
-            ))}
-          </pre>
-        )}
-        {file?.truncated && <p className="px-3 pb-2 text-[12.5px] text-muted">Only the start of this file is shown.</p>}
-      </div>
+      {source ? <FilePreview source={source} /> : <p className={clsx('px-3 py-2 text-[13px]', key ? 'text-danger' : 'text-muted')}>{key && 'error' in key ? key.error : 'Loading…'}</p>}
     </div>
   )
 }
@@ -321,6 +311,7 @@ export function ToolPanes() {
       {current === 'files' && <FilesPane folder={folder} />}
       {current === 'browser' && <BrowserPane />}
       {current === 'info' && <InfoPane folder={folder} />}
+      {current === 'artifacts' && <ArtifactsPane />}
       {tools.includes('terminal') && (
         <div className={clsx('min-h-0 flex-1 flex-col', current === 'terminal' ? 'flex' : 'hidden')}>
           <Suspense fallback={<p className="px-3 py-3 text-[13px] text-muted">Starting the terminal…</p>}>

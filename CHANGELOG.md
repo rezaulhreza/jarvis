@@ -9,6 +9,8 @@
 - The web UI and the desktop app have panes for the project's files, a browser for pages on your computer, a terminal, and an info panel with the folder, branch, context use and connectors. Ctrl+Shift+F, Ctrl+Shift+B and Ctrl+J open them (Cmd on a Mac).
 - Each chat in the sidebar has a menu: pin, mark as unread, rename, fork, move to a section of your own, archive and delete. A chat that links to GitHub pull requests shows how many.
 - Your own messages have a copy button.
+- Files open in a preview: pictures, video, audio, PDF, web pages (in a sandbox, with their source), Markdown, code, CSV and Excel files with their sheets, and Word files. The preview works in the Files pane and for files in a chat.
+- Jarvis can make artifacts: a web page or app, an SVG, a diagram, a document, a table or a program, shown in an Artifacts pane beside the chat. An update is a new version, and each artifact can be copied, saved to a file or opened in the browser.
 - Jarvis saves and updates what it remembers about you from your chats. Each change shows in the chat and can be undone. Set `memory.auto: false` to save only when you ask.
 - Jarvis works with all of Google Workspace (Gmail, Calendar, Drive, Docs, Sheets, Tasks, contacts and more) through the `gws` command-line tool, as well as Google's own `gwscli`. `jarvis google setup` connects it.
 - The Connectors page shows Telegram and Google Workspace with their state and the command that sets them up.

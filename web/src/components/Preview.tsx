@@ -5,22 +5,36 @@
 import { useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight, FileText, X } from 'lucide-react'
 import clsx from 'clsx'
-import { check, fileUrl, filePaths, isImagePath, openFile, openPicture, openText, setViewer, useViewer } from '../lib/preview'
+import { fileKind } from '../lib/files'
+import { check, fileUrl, filePaths, isImagePath, openChatFile, openPicture, openText, setViewer, useViewer } from '../lib/preview'
 import { toast } from '../lib/store'
 import { Dialog } from './Dialog'
+import { FilePreview } from './FilePreview'
+import { Markdown } from './Markdown'
+
+const KIND_LABELS: Record<string, string> = { video: 'Video', audio: 'Audio', pdf: 'PDF', html: 'Page', markdown: 'Markdown', table: 'Table', sheet: 'Excel', docx: 'Word', text: 'Text', image: 'Picture' }
 
 // --- the viewer and the text preview ----------------------------------------------
 
 export function PictureViewer() {
   const state = useViewer()
   const count = state.pictures.length
+  if (state.file) {
+    return (
+      <Dialog key={`file:${state.file.raw}`} title={state.file.name} onClose={() => setViewer({ file: null })} className="w-[min(60rem,calc(100vw-24px))]">
+        <div className="flex h-[calc(100dvh-6rem)] flex-col"><FilePreview source={state.file} /></div>
+      </Dialog>
+    )
+  }
   if (state.text) {
     return (
       // Separate keys: going from the text to a picture must open a new dialog, not reuse the closed one.
       <Dialog key="text" title={state.text.title} onClose={() => setViewer({ text: null })} className="w-[min(48rem,calc(100vw-24px))]">
         <div className="flex max-h-[calc(100dvh-5rem)] flex-col">
           {state.text.note && <p className="shrink-0 border-b border-line px-4 py-2 text-[12.5px] text-muted">{state.text.note}</p>}
-          <pre className="mono min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-4 py-3 text-[12.5px] leading-[1.55] [overflow-wrap:anywhere]">{state.text.body}</pre>
+          {state.text.markdown
+            ? <div className="min-h-0 flex-1 overflow-auto px-5 py-4 text-[14px]"><Markdown text={state.text.body} /></div>
+            : <pre className="mono min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-4 py-3 text-[12.5px] leading-[1.55] [overflow-wrap:anywhere]">{state.text.body}</pre>}
         </div>
       </Dialog>
     )
@@ -65,7 +79,8 @@ export function DocumentChip({ name, text, kind, onRemove }: { name: string; tex
   return (
     <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-line bg-surface text-[13px]">
       <button type="button" className="flex min-w-0 items-center gap-1.5 py-1 pl-2 pr-1 text-left hover:text-ink"
-        onClick={() => openText(name, text, 'This is the text Jarvis gets from the file.')} title="Show the text Jarvis gets">
+        onClick={() => openText(name, text, 'This is the text Jarvis gets from the file.', /^(docx|md|markdown)$/i.test(type))}
+        title="Show the text Jarvis gets">
         <FileText size={14} className="shrink-0 text-muted" aria-hidden />
         <span className="min-w-0 truncate">{name}</span>
         {type && type.length <= 5 && <span className="shrink-0 text-[11px] text-muted">{type}</span>}
@@ -96,11 +111,11 @@ function FileMention({ sessionId, path }: { sessionId: string; path: string }) {
     return <MaybePicture src={url} alt={name} />
   }
   return (
-    <button type="button" onClick={() => void openFile(url, name)} title={path}
+    <button type="button" onClick={() => openChatFile(sessionId, path)} title={path}
       className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-line bg-surface px-2 py-1 text-[13px] hover:border-line-strong">
       <FileText size={14} className="shrink-0 text-muted" aria-hidden />
       <span className="min-w-0 truncate">{name}</span>
-      <span className="shrink-0 text-[11px] text-muted">{/\.pdf$/i.test(name) ? 'PDF' : 'Text'}</span>
+      <span className="shrink-0 text-[11px] text-muted">{KIND_LABELS[fileKind(name)]}</span>
     </button>
   )
 }
@@ -124,14 +139,15 @@ export function FileMentions({ sessionId, text }: { sessionId: string | null; te
   return <div className="flex flex-wrap items-start gap-2">{paths.map((path) => <FileMention key={path} sessionId={sessionId} path={path} />)}</div>
 }
 
-/** "Open preview" for a picture Jarvis wrote. */
-export function OpenWrittenPicture({ sessionId, path }: { sessionId: string; path: string }) {
+/** "Open preview" for a file Jarvis wrote: a picture full size, anything else in the preview. */
+export function OpenWrittenFile({ sessionId, path }: { sessionId: string; path: string }) {
   return (
     <button type="button" className="btn btn-sm mt-2" onClick={(event) => {
       const button = event.currentTarget
       void check(fileUrl(sessionId, path)).then((ok) => {
         if (!ok) { toast('The file is not there any more.', 'error'); return }
-        setViewer({ pictures: [fileUrl(sessionId, path)], index: 0 })
+        if (isImagePath(path)) setViewer({ pictures: [fileUrl(sessionId, path)], index: 0 })
+        else openChatFile(sessionId, path)
         button.blur()
       })
     }}>Open preview</button>
