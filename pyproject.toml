@@ -67,14 +67,18 @@ Changelog = "https://github.com/rezaulhreza/jarvis/blob/main/CHANGELOG.md"
 [tool.hatch.build.targets.wheel]
 packages = ["jarvis"]
 
-# Ship the built web UI and the default personas inside the wheel.
+# Ship the default personas and skills inside the wheel.
 [tool.hatch.build.targets.wheel.force-include]
-"web/dist" = "jarvis/web_dist"
 "config/personas" = "jarvis/personas"
 "config/skills" = "jarvis/skills"
 
+# hatch_build.py adds the built web UI when web/dist exists.
+[tool.hatch.build.targets.wheel.hooks.custom]
+
 [tool.hatch.build.targets.sdist]
-include = ["jarvis", "config", "web/dist", "tests", "README.md", "CHANGELOG.md", "LICENSE"]
+include = ["jarvis", "config", "web/dist", "tests", "hatch_build.py", "README.md", "CHANGELOG.md", "LICENSE"]
+# web/dist is ignored by git, so name it here or the sdist leaves it out.
+artifacts = ["web/dist/**"]
 
 [tool.ruff]
 line-length = 128
