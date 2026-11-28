@@ -30,7 +30,9 @@ function firstSentence(text: string): string {
  * the session's live state. The card opens the session.
  */
 export const SessionCard = memo(function SessionCard({ tool }: { tool: ToolItem }) {
-  const id = tool.meta.session_id
+  // A provider that runs Jarvis's tools itself (the Claude subscription) drops the tool's meta, so the id
+  // comes from the result text then: "Started the session "…" (id 1a2b3c4d5e6f)".
+  const id = tool.meta.session_id ?? tool.output.match(/\(id ([0-9a-f]{8,})\)/)?.[1]
   const session = useStore((state) => (id ? state.known[id] : undefined))
   const shown = useStore((state) => Boolean(id && state.side?.activeId === id))
   useEffect(() => { if (id) void actions.loadSide(id) }, [id])

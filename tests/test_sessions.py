@@ -322,3 +322,12 @@ async def test_one_shot_mode_waits_for_started_sessions_and_prints_the_follow_up
     parent = next(s for s in services.store.sessions() if s["title"].startswith("Start a session"))
     report = services.store.messages(parent["id"])[-2]
     assert report["role"] == "user" and "The answer is 42." in report["content"][0]["text"]
+
+
+async def test_a_started_session_has_its_title_at_once(harness, services):
+    """The tool's answer names the session, and the chat's card shows that name before the session's turn runs."""
+    provider = RoutedProvider(child_steps=[say("Done.")], parent_steps=[say("Hi.")])
+    agent, session = install(harness, services, provider)
+    child = agent.start_child(session["id"], "Find the answer", "CHILD: find it")
+    assert child["title"] == "Find the answer"
+    await settle(agent)

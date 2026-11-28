@@ -352,7 +352,8 @@ class Agent:
         if sum(1 for child in children if self.active(child)) >= MAX_CHILDREN:
             raise RuntimeError(f"This chat already has {MAX_CHILDREN} sessions running. Wait for one to finish.")
         child = store.create_session(cwd=parent.get("cwd") or "")
-        store.update_session(child["id"], state={"parent": parent_id, "run": "running"})
+        store.update_session(child["id"], state={"parent": parent_id, "run": "running"},
+                             **({"title": title} if title else {}))  # the tool's answer and the card name it at once
         store.update_session(parent_id, state={**store.session(parent_id)["state"], "children": children + [child["id"]]})
         self.start_turn(child["id"], [{"type": "text", "text": prompt}], **(overrides or {}),
                         title=title or None, report=True)
