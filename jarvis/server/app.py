@@ -254,8 +254,9 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     async def sessions(q: str = "", project: str | None = None):
         # A side chat belongs to its chat and is opened from it, so it is not in the list.
         cwd = normal_path(project) if project else None
-        return {"sessions": [_public_session(s, agent) for s in services.store.sessions(q, cwd=cwd)
-                             if not s["state"].get("side_of")]}
+        # Archived chats come too, with their own limit: the web UI shows them in a group of their own.
+        found = services.store.sessions(q, cwd=cwd) + services.store.sessions(q, cwd=cwd, archived=True)
+        return {"sessions": [_public_session(s, agent) for s in found if not s["state"].get("side_of")]}
 
     @app.post("/api/sessions")
     async def create_session(body: dict[str, Any] | None = None):
@@ -293,12 +294,24 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         if services.store.session(session_id) is None:
             raise HTTPException(404, "No such chat.")
         fields = {key: str(body[key]) for key in ("title", "cwd") if body.get(key)}
+        marks = {key: body[key] for key in ("pinned", "unread", "archived") if key in body}
+        if not all(isinstance(value, bool) for value in marks.values()):
+            raise HTTPException(400, "pinned, unread and archived must be true or false.")
+        if "section_id" in body:  # null takes the chat out of its section
+            if body["section_id"] is not None and not isinstance(body["section_id"], str):
+                raise HTTPException(400, "section_id must be the id of a section, or null.")
+            marks["section_id"] = body["section_id"]
         if "cwd" in fields and not Path(fields["cwd"]).expanduser().is_dir():
             raise HTTPException(400, "That folder does not exist.")
         if "goal" in body:  # a goal keeps Jarvis working until it is met; null clears it
             current = services.store.session(session_id)
             fields["state"] = {**current["state"], "goal": str(body["goal"]).strip() or None if body["goal"] else None}
-        services.store.update_session(session_id, **fields)
+        try:
+            services.store.mark_session(session_id, **marks)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if fields:  # a mark alone must not move the chat in the list
+            services.store.update_session(session_id, **fields)
         return _public_session(services.store.session(session_id), agent)
 
     @app.delete("/api/sessions/{session_id}")
@@ -326,6 +339,15 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         copy = agent.side_chat(session_id)
         if copy is None:
             raise HTTPException(404, "No such chat.")
+        return _public_session(copy, agent)
+
+    @app.post("/api/sessions/{session_id}/duplicate")
+    async def duplicate_session(session_id: str):
+        """Fork: a new chat in the list that starts with a copy of this chat's messages."""
+        source = services.store.session(session_id)
+        if source is None:
+            raise HTTPException(404, "No such chat.")
+        copy = services.store.fork_session(session_id, title=f"{source['title'] or 'New chat'} (fork)")
         return _public_session(copy, agent)
 
     @app.post("/api/sessions/{session_id}/undo")
@@ -361,6 +383,23 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         if agent.active(session_id):
             raise HTTPException(409, "Wait for the current turn to finish.")
         return {"message": await agent.compact(session_id)}
+
+    # --- sections of the chat list --------------------------------------------
+
+    @app.get("/api/sections")
+    async def sections():
+        return {"sections": services.store.sections()}
+
+    @app.post("/api/sections")
+    async def create_section(body: dict[str, Any]):
+        try:
+            return services.store.create_section(str(body.get("name") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.delete("/api/sections/{section_id}")
+    async def delete_section(section_id: str):
+        return {"ok": services.store.delete_section(section_id)}
 
     # --- projects and folders --------------------------------------------------
 
@@ -770,6 +809,9 @@ def _public_session(session: dict[str, Any] | None, agent: Agent | None = None) 
             "goal": state.get("goal"), "side_of": state.get("side_of"), "side": state.get("side"),
             # Tokens and cost so far (llm/pricing.py totals), saved after each turn. None before the first one.
             "totals": state.get("totals"),
+            "pinned": bool(session.get("pinned")), "unread": bool(session.get("unread")),
+            "archived": bool(session.get("archived")), "section_id": session.get("section_id"),
+            "pull_requests": session.get("pull_requests") or [],
             "busy": bool(agent and session.get("id") and agent.active(session["id"]))}
 
 

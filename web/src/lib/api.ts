@@ -1,4 +1,4 @@
-import type { AppState, Block, ChatSettings, FolderList, Limits, ModelRow, Project, ProviderRow, RewindResult, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
+import type { AppState, Block, ChatSettings, FolderList, Limits, ModelRow, ChatMarks, Project, ProviderRow, RewindResult, Section, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
 
 export interface Skill { name: string; description: string; body: string; own: boolean }
 
@@ -73,6 +73,11 @@ export const api = {
     request<{ sessions: Session[] }>(`/api/sessions?q=${encodeURIComponent(query)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
   session: (id: string) => request<{ session: Session; messages: StoredMessage[] }>(`/api/sessions/${id}`),
   renameSession: (id: string, title: string) => request<Session>(`/api/sessions/${id}`, json('PATCH', { title })),
+  markSession: (id: string, marks: ChatMarks) => request<Session>(`/api/sessions/${id}`, json('PATCH', marks)),
+  duplicateSession: (id: string) => request<Session>(`/api/sessions/${id}/duplicate`, { method: 'POST' }),
+  sections: () => request<{ sections: Section[] }>('/api/sections'),
+  createSection: (name: string) => request<Section>('/api/sections', json('POST', { name })),
+  deleteSection: (id: string) => request<{ ok: boolean }>(`/api/sections/${id}`, { method: 'DELETE' }),
   deleteSession: (id: string) => request<{ ok: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
   rewind: (id: string, messageId: number, restoreFiles: boolean) =>
     request<RewindResult>(`/api/sessions/${id}/rewind`, json('POST', { message_id: messageId, restore_files: restoreFiles })),
