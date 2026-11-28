@@ -12,7 +12,7 @@ from pathlib import Path
 from jarvis.tui.app import JarvisApp
 
 PROMPTS = [
-    "Read the meeting notes and tell me what we still owe the venue, then update the budget file.",
+    "Read the meeting notes and tell me what we still owe the venue as a table, then update the budget file.",
     "Fix the failing date test and run the tests.",
 ]
 
