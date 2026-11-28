@@ -465,6 +465,7 @@ class JarvisApp(App[None]):
         self._last_interrupt = 0.0
         self._last_escape = 0.0  # Esc twice on an empty message box opens /rewind
         self._route: tuple[str, str] | None = None
+        self._reported = ""  # the name of the model the provider said is answering
         self._dictation = ""  # "listening" or "transcribing" while Ctrl+T dictation runs
         self._recorder: Any = None
         self._spoken: Any = None  # speaks the answer sentence by sentence while /voice is on
@@ -528,7 +529,7 @@ class JarvisApp(App[None]):
         self.session_id, self.cwd = session_id, session.get("cwd") or self.cwd
         self._ctx = session["state"].get("context") or {}
         if session.get("provider") and session.get("model"):
-            self._route = (session["provider"], session["model"])
+            self._route, self._reported = (session["provider"], session["model"]), ""
         await self.add(Static(markup(f"[bold]{escape(session['title'] or 'Chat')}[/] "
                                                f"[dim]{escape(short_path(self.cwd))}[/]")))
         for message in self.services.store.messages(session_id):
@@ -711,7 +712,9 @@ class JarvisApp(App[None]):
     async def handle(self, event: dict[str, Any]) -> None:
         kind = event["type"]
         if kind == "turn.start" or kind == "turn.route":
-            self._route = (event["provider"], event["model"])
+            self._route, self._reported = (event["provider"], event["model"]), ""
+        elif kind == "turn.model":
+            self._reported = event["model_name"]
         elif kind == "text.delta":
             await self.end_thinking()
             if self._answer is None:
@@ -830,7 +833,9 @@ class JarvisApp(App[None]):
     def refresh_status(self) -> None:
         self.attend_approval()
         chat = self.services.settings.chat
-        route = "/".join(self._route) if self._route else "no model"
+        route = "no model"
+        if self._route:
+            route = f"{self._route[0]} · {self._reported or self.services.registry.known_name(*self._route)}"
         parts = [route, self.overrides.get("permission_mode") or chat["permission_mode"]]
         effort = self.overrides.get("effort") or chat["effort"]
         if effort:
@@ -907,7 +912,7 @@ class JarvisApp(App[None]):
         if self.busy():
             return
         rows = [(s["title"] or "Untitled", s["id"], f"{time.strftime('%d %b %H:%M', time.localtime(s['updated_at']))} · "
-                 f"{s.get('model') or ''}") for s in self.services.store.sessions()
+                 f"{self.services.registry.known_name(s.get('provider'), s.get('model'))}") for s in self.services.store.sessions()
                 if s.get("message_count") and not s["state"].get("side_of")]
         if not rows:
             self.run_worker(self.add(Note("There are no earlier chats.")), exclusive=False)
@@ -928,10 +933,10 @@ class JarvisApp(App[None]):
 
         async def load(row: dict[str, Any]) -> list[tuple[str, Any, str]]:
             try:
-                models = await asyncio.wait_for(self.services.registry.get(row["id"]).list_models(), 20)
+                models = await asyncio.wait_for(self.services.registry.models(row["id"]), 25)
             except (ProviderError, asyncio.TimeoutError):
                 return []
-            return [(f"{row['label']} / {model.label or model.id}", (row["id"], model.id), model.id) for model in models]
+            return [(f"{row['label']} / {model.name}", (row["id"], model.id), model.id) for model in models]
 
         rows = [item for group in await asyncio.gather(*(load(row) for row in ready)) for item in group]
         await note.remove()
@@ -942,7 +947,7 @@ class JarvisApp(App[None]):
 
     def _picked_model(self, route: tuple[str, str] | None) -> None:
         if route:
-            self._route = route
+            self._route, self._reported = route, ""
             self.overrides.pop("provider", None)
             self.overrides.pop("model", None)
             self.services.settings.set_chat(provider=route[0], model=route[1])
@@ -1073,7 +1078,7 @@ class JarvisApp(App[None]):
         if not report["limits"]:
             lines.append("[dim]No subscription has reported its limits yet. They appear after the first turn.[/]")
         for row in report["totals"][:8]:
-            lines.append(f"[dim]{escape(row['provider'])}/{escape(row['model'])}  {row['turns']} turns · "
+            lines.append(f"[dim]{escape(row['provider'])} · {escape(row['model_name'])}  {row['turns']} turns · "
                          f"{tokens(row['input'] + row['cache_read'] + row['cache_write'])} in · {tokens(row['output'])} out[/]")
         await self.add(Static(markup("\n".join(lines))))
 

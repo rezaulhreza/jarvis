@@ -919,7 +919,7 @@ function Usage() {
                 {data.totals.map((row) => (
                   <tr key={`${row.provider}/${row.model}`}>
                     <td className="px-3 py-1.5">{row.label}</td>
-                    <td className="mono px-3 py-1.5 text-[12.5px]">{row.model}</td>
+                    <td className="px-3 py-1.5" title={row.model}>{row.model_name || row.model}</td>
                     <td className="mono px-3 py-1.5 text-right text-[12.5px]">{row.turns}</td>
                     <td className="mono px-3 py-1.5 text-right text-[12.5px]" title="Includes cached input">{compactNumber(row.input + row.cache_read + row.cache_write)}</td>
                     <td className="mono px-3 py-1.5 text-right text-[12.5px]">{compactNumber(row.output)}</td>

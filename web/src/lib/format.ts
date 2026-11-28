@@ -142,10 +142,20 @@ export function shortPath(path: string): string {
   return path.replace(/^\/(Users|home)\/[^/]+/, '~')
 }
 
-/** The name to show for a route. Another agent app has one model, its own, so the app's name is shown. */
+// The server makes the model names (llm/names.py). Each answer that carries one is kept here,
+// so a place that holds only the provider and the model id can show the name too.
+const modelNames = new Map<string, string>()
+
+export function learnModelName(provider: string | null | undefined, model: string | null | undefined, name: string | null | undefined): void {
+  if (provider && model && name) modelNames.set(`${provider}/${model}`, name)
+}
+
+/** The name to show for a route. An agent's own choice with no known name shows the agent's name. */
 export function modelName(providers: { id: string; label: string; kind: string }[] | undefined, provider: string | null | undefined, model: string | null | undefined): string | null {
+  const known = modelNames.get(`${provider}/${model}`)
+  if (known) return known
   const row = providers?.find((item) => item.id === provider)
-  if (row?.kind === 'agent') return row.label
+  if (row?.kind === 'agent' && (!model || model === 'default')) return row.label
   return model ?? null
 }
 

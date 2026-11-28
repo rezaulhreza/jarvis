@@ -132,10 +132,17 @@ class _AppServer:
             process.terminate()
             await asyncio.wait_for(process.wait(), 3)
         except (ProcessLookupError, asyncio.TimeoutError):
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
+            _kill(process)
+        except asyncio.CancelledError:
+            _kill(process)  # a cancelled request must not leave Codex running
+            raise
+
+
+def _kill(process: asyncio.subprocess.Process) -> None:
+    try:
+        process.kill()
+    except ProcessLookupError:
+        pass
 
 
 class CodexProvider(Provider):
@@ -218,6 +225,8 @@ class CodexProvider(Provider):
                 result = await server.call("thread/start", common)
                 thread_id = result["thread"]["id"]
             yield ev.state({"thread_id": thread_id, "seen": len(request.messages)})
+            if result.get("model"):
+                yield ev.model(str(result["model"]))
 
             params: dict[str, Any] = {"threadId": thread_id, "input": _input(request, seen)}
             if request.effort:
@@ -236,7 +245,9 @@ class CodexProvider(Provider):
                 if "id" in message:
                     await server.send({"id": message["id"], **(await _answer(method, payload, request))})
                     continue
-                if method == "turn/started":
+                if method == "model/rerouted" and payload.get("toModel"):
+                    yield ev.model(str(payload["toModel"]))
+                elif method == "turn/started":
                     turn_id = (payload.get("turn") or {}).get("id")
                 elif method == "item/agentMessage/delta":
                     yield ev.text_delta(payload.get("delta", ""))

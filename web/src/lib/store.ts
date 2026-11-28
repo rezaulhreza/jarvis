@@ -6,6 +6,7 @@
 
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import { api, ApiError } from './api'
+import { learnModelName } from './format'
 import { Socket } from './socket'
 import { applyEvent, emptyTurn, entriesFromMessages } from './turn'
 import type { AppState, AssistantEntry, Block, Context, Entry, Limits, LimitWindow, MessageOrigin, Project, QueueItem, ServerEvent, Session, Todo, Workflow } from './types'
@@ -187,7 +188,7 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
     setPane(id, {
       entries: [...closed, { role: 'user', key: `m${event.message_id}`, content: event.content as Block[], origin },
         // The turn goes on with the same model; no new turn.start comes to say so.
-        { ...emptyTurn(`live${++sequence}`), provider: running?.provider, model: running?.model }],
+        { ...emptyTurn(`live${++sequence}`), provider: running?.provider, model: running?.model, modelName: running?.modelName }],
       queue: steering === -1 ? pane.queue : pane.queue.filter((_, position) => position !== steering),
     })
     return
@@ -206,6 +207,7 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
   const patch: Partial<Pane> = { entries: copy }
   if (event.type === 'turn.start' || event.type === 'turn.route') {
     patch.route = { provider: event.provider as string, model: event.model as string }
+    learnModelName(event.provider as string, event.model as string, event.model_name as string | undefined)
   }
   if ((event.type === 'usage' || event.type === 'turn.end') && (event.context as Context | undefined)?.used) {
     patch.context = event.context as Context
@@ -267,6 +269,7 @@ function handle(event: ServerEvent): void {
   const sessionId = event.session_id
   if (event.type === 'session') {
     const session = event.session as Session
+    learnModelName(session.provider, session.model, session.model_name)
     for (const id of paneIds()) {
       if (event.request_id && event.request_id === pendingRequest[id]) {
         pendingRequest[id] = null

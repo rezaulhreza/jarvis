@@ -28,6 +28,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from .names import model_name
+
 Block = dict[str, Any]
 Message = dict[str, Any]
 
@@ -99,6 +101,11 @@ def usage(input_tokens: int = 0, output_tokens: int = 0, cache_read: int = 0, ca
                            "cost_usd": cost_usd})
 
 
+def model(model_id: str, name: str = "") -> Event:
+    """The model that answers, as the provider reports it. ``name`` is the provider's own name for it, if any."""
+    return Event("model", {"id": model_id, "name": name})
+
+
 def notice(text: str, level: str = "info") -> Event:
     return Event("notice", {"level": level, "text": text})
 
@@ -164,9 +171,16 @@ class ModelInfo:
     max_output: int | None = None
     efforts: list[str] = field(default_factory=list)
     default: bool = False
+    current: str = ""  # for an entry that means "the provider's own choice": the name of that choice, when known
+
+    @property
+    def name(self) -> str:
+        """The name to show. The agent's own choice keeps its label."""
+        return self.label if self.id == "default" and self.label else model_name(self.id, self.label)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "label": self.label or self.id, "context_window": self.context_window,
+        return {"id": self.id, "label": self.label or self.id, "name": self.name, "current": self.current,
+                "context_window": self.context_window,
                 "max_output": self.max_output, "efforts": self.efforts, "default": self.default}
 
 

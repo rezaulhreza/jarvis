@@ -34,7 +34,7 @@ export interface StoredMessage {
   id: number
   role: 'user' | 'assistant'
   content: Block[]
-  meta: { provider?: string; model?: string; usage?: Usage; stop?: string; error?: TurnError; origin?: MessageOrigin; checkpoint?: boolean }
+  meta: { provider?: string; model?: string; model_name?: string; usage?: Usage; stop?: string; error?: TurnError; origin?: MessageOrigin; checkpoint?: boolean }
   created_at: number
 }
 
@@ -44,6 +44,7 @@ export interface Session {
   cwd: string | null
   provider: string | null
   model: string | null
+  model_name?: string
   created_at: number
   updated_at: number
   context: Context | null
@@ -88,11 +89,12 @@ export interface ProviderRow {
   hint: string
 }
 
-export interface ModelRow { id: string; label: string; context_window: number | null; max_output: number | null; efforts: string[]; default: boolean }
+export interface ModelRow { id: string; label: string; name: string; current: string; context_window: number | null; max_output: number | null; efforts: string[]; default: boolean }
 
 export interface ChatSettings {
   provider: string | null
   model: string | null
+  model_name?: string
   effort: string | null
   permission_mode: string
   persona: string
@@ -182,6 +184,7 @@ export interface AssistantEntry {
   error?: TurnError | null
   provider?: string | null
   model?: string | null
+  modelName?: string // the model that answered, by name
   usage?: Usage
   messageId?: number // the stored assistant message, once the turn is saved
   checkpoint?: boolean // the server can undo this turn's file changes
@@ -192,7 +195,7 @@ export type Entry = UserEntry | AssistantEntry
 export interface LimitWindow { name: string; used: number; resets_at: number | null }
 export interface Limits { provider: string; label?: string; plan?: string | null; at?: number; windows: LimitWindow[] }
 export interface UsageTotal {
-  provider: string; label: string; model: string; turns: number
+  provider: string; label: string; model: string; model_name?: string; turns: number
   input: number; output: number; cache_read: number; cache_write: number; cost_usd: number
 }
 

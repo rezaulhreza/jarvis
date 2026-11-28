@@ -141,7 +141,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         for socket in list(sockets):
             asyncio.ensure_future(_send(socket, payload))
 
-    agent.on_session_change = lambda session: broadcast({"type": "session", "session": _public_session(session)})
+    agent.on_session_change = lambda session: broadcast({"type": "session", "session": _public_session(session, services=services)})
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -162,10 +162,15 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
 
     # --- state and settings ----------------------------------------------------
 
+    async def chat_settings() -> dict[str, Any]:
+        """The saved chat defaults, with the name of the chosen model."""
+        chat = services.settings.chat
+        return {**chat, "model_name": await services.registry.model_name(chat["provider"], chat["model"])}
+
     @app.get("/api/state")
     async def state():
         return {
-            "version": __version__, "cwd": default_cwd, "chat": services.settings.chat,
+            "version": __version__, "cwd": default_cwd, "chat": await chat_settings(),
             "providers": await services.registry.overview(), "personas": services.personas(),
             "modes": list(PERMISSION_MODES), "efforts": list(EFFORTS),
             "capabilities": media.capabilities(services.registry), "sections": _sections(services),
@@ -193,7 +198,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             services.settings.set_chat(**body)
         except ConfigError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return services.settings.chat
+        return await chat_settings()
 
     @app.put("/api/settings/{section}")
     async def set_section(section: str, body: dict[str, Any]):
@@ -220,7 +225,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     @app.get("/api/providers/{provider_id}/models")
     async def models(provider_id: str):
         provider = services.registry.get(provider_id)
-        found = await provider.list_models()
+        found = await services.registry.models(provider_id)
         return {"models": [model.to_dict() for model in found], "default": await provider.default_model()}
 
     @app.put("/api/providers/{provider_id}")
@@ -254,7 +259,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     async def sessions(q: str = "", project: str | None = None):
         # A side chat belongs to its chat and is opened from it, so it is not in the list.
         cwd = normal_path(project) if project else None
-        return {"sessions": [_public_session(s, agent) for s in services.store.sessions(q, cwd=cwd)
+        return {"sessions": [_public_session(s, agent, services) for s in services.store.sessions(q, cwd=cwd)
                              if not s["state"].get("side_of")]}
 
     @app.post("/api/sessions")
@@ -264,14 +269,14 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             raise HTTPException(400, "That folder does not exist.")
         if (body or {}).get("cwd"):
             services.projects.touch(folder)  # a chat started in a project is a use of it
-        return _public_session(services.store.create_session(cwd=normal_path(folder)), agent)
+        return _public_session(services.store.create_session(cwd=normal_path(folder)), agent, services)
 
     @app.get("/api/sessions/{session_id}")
     async def session(session_id: str):
         found = services.store.session(session_id)
         if found is None:
             raise HTTPException(404, "No such chat.")
-        return {"session": _public_session(found, agent), "messages": services.store.messages(session_id)}
+        return {"session": _public_session(found, agent, services), "messages": _named(services, services.store.messages(session_id))}
 
     @app.get("/api/sessions/{session_id}/file")
     async def session_file(session_id: str, path: str, request: Request):
@@ -299,7 +304,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             current = services.store.session(session_id)
             fields["state"] = {**current["state"], "goal": str(body["goal"]).strip() or None if body["goal"] else None}
         services.store.update_session(session_id, **fields)
-        return _public_session(services.store.session(session_id), agent)
+        return _public_session(services.store.session(session_id), agent, services)
 
     @app.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str):
@@ -326,7 +331,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         copy = agent.side_chat(session_id)
         if copy is None:
             raise HTTPException(404, "No such chat.")
-        return _public_session(copy, agent)
+        return _public_session(copy, agent, services)
 
     @app.post("/api/sessions/{session_id}/undo")
     async def undo(session_id: str):
@@ -641,7 +646,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
                             services.projects.touch(folder)  # a chat started in a project is a use of it
                         created = services.store.create_session(cwd=normal_path(folder) if folder else default_cwd)
                         session_id = created["id"]
-                        await _send(socket, {"type": "session", "session": _public_session(created, agent),
+                        await _send(socket, {"type": "session", "session": _public_session(created, agent, services),
                                              "request_id": message.get("request_id")})
                     overrides = {key: message[key] for key in ("provider", "model", "effort", "permission_mode", "persona")
                                  if message.get(key)}
@@ -755,17 +760,29 @@ def _list_folders(path: str | None) -> dict[str, Any]:
             "dirs": [{"name": name, "path": str(folder / name)} for name in names]}
 
 
-def _public_session(session: dict[str, Any] | None, agent: Agent | None = None) -> dict[str, Any]:
+def _public_session(session: dict[str, Any] | None, agent: Agent | None = None,
+                    services: Services | None = None) -> dict[str, Any]:
     session = session or {}
     state = session.get("state") or {}
     return {"id": session.get("id"), "title": session.get("title") or "New chat", "cwd": session.get("cwd"),
             "provider": session.get("provider"), "model": session.get("model"),
+            **({"model_name": services.registry.known_name(session.get("provider"), session.get("model"))}
+               if services else {}),
             "created_at": session.get("created_at"), "updated_at": session.get("updated_at"),
             "context": state.get("context"), "compacted": bool(state.get("compact")), "todos": state.get("todos") or [],
             "goal": state.get("goal"), "side_of": state.get("side_of"), "side": state.get("side"),
             # Tokens and cost so far (llm/pricing.py totals), saved after each turn. None before the first one.
             "totals": state.get("totals"),
             "busy": bool(agent and session.get("id") and agent.active(session["id"]))}
+
+
+def _named(services: Services, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each answer with the name of its model. Chats saved before 1.1 have only the id."""
+    for message in messages:
+        meta = message.get("meta") or {}
+        if meta.get("model") and not meta.get("model_name"):
+            meta["model_name"] = services.registry.known_name(meta.get("provider"), meta["model"])
+    return messages
 
 
 def _check_route(services: Services, name: str, value: Any) -> None:

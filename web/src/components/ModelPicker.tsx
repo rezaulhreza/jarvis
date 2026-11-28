@@ -84,7 +84,7 @@ export function ModelPicker() {
             const sections = group.ready.map((provider) => {
               const data = loaded[provider.id]
               const models = (data?.models ?? []).filter((model) =>
-                !needle || model.id.toLowerCase().includes(needle) || model.label.toLowerCase().includes(needle) || provider.label.toLowerCase().includes(needle))
+                !needle || model.id.toLowerCase().includes(needle) || model.name.toLowerCase().includes(needle) || provider.label.toLowerCase().includes(needle))
               return { provider, data, models }
             }).filter((section) => !needle || section.models.length)
             const notReady = needle ? [] : group.notReady
@@ -110,11 +110,9 @@ export function ModelPicker() {
                           className={clsx('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] hover:bg-sunken focus-visible:bg-sunken',
                             current && 'bg-accent-soft')}>
                           <span className="flex h-4 w-4 shrink-0 items-center justify-center text-accent">{current && <Check size={14} />}</span>
-                          {/* Another agent app has one model, its own choice: the app's name says enough. */}
-                          {provider.kind === 'agent'
-                            ? <span className="min-w-0 flex-1 truncate text-[13.5px]">Use {provider.label}</span>
-                            : <span className="mono min-w-0 flex-1 truncate text-[13px]">{model.id}</span>}
-                          {provider.kind !== 'agent' && model.label && model.label !== model.id && <span className="hidden shrink-0 text-[12.5px] text-muted sm:block">{model.label}</span>}
+                          {/* An agent's first entry leaves the model to the agent's own settings. */}
+                          <span className="min-w-0 flex-1 truncate text-[13.5px]">{model.id === 'default' && provider.kind === 'agent' ? model.label : model.name}</span>
+                          {model.id !== 'default' && model.id !== model.name && <span className="mono hidden max-w-[50%] shrink-0 truncate text-[12px] text-muted sm:block">{model.id}</span>}
                           {model.context_window ? <span className="shrink-0 text-[12px] text-muted">{compactNumber(model.context_window)}</span> : null}
                         </button>
                       )

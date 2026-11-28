@@ -19,6 +19,7 @@ class Spec:
     url_env: str = ""
     help: str = ""
     command: tuple[str, ...] = ()  # an ACP agent's start command
+    models_command: tuple[str, ...] = ()  # lists "upstream/model" lines, for an agent whose session reports no models
 
 
 SPECS: tuple[Spec, ...] = (
@@ -51,6 +52,8 @@ SPECS: tuple[Spec, ...] = (
     Spec("ollama_cloud", "Ollama Cloud", "api", "openai", "https://ollama.com/v1", ("OLLAMA_API_KEY",)),
     # ACP agents: each holds its own sign-in and runs its own tools. Commands are from each agent's own docs.
     Spec("opencode", "OpenCode", "agent", "acp", needs_key=False, command=("opencode", "acp"),
+         # --standalone: a private server that ends with the command, not a shared one that stays running.
+         models_command=("opencode", "models", "--standalone"),
          help="Install OpenCode (opencode.ai), then sign in with: opencode acp --login"),
     Spec("gemini_cli", "Gemini CLI", "agent", "acp", needs_key=False, command=("gemini", "--acp"),
          help="Install Gemini CLI and run gemini once to sign in"),

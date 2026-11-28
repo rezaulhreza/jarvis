@@ -97,7 +97,9 @@ class OpenAICompatProvider(Provider):
             if not isinstance(row, dict) or not row.get("id"):
                 continue
             window = row.get("context_length") or row.get("context_window") or row.get("max_context_length")
-            models.append(ModelInfo(str(row["id"]), str(row.get("name") or row.get("display_name") or ""),
+            # Gemini's list writes "models/<id>"; its chat endpoint takes the plain id.
+            model_id = str(row["id"]).removeprefix("models/") if self.spec.id == "gemini" else str(row["id"])
+            models.append(ModelInfo(model_id, str(row.get("name") or row.get("display_name") or ""),
                                     context_window=window if isinstance(window, int) else None))
         models.sort(key=lambda m: m.id)
         return models
