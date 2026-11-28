@@ -18,7 +18,8 @@ import httpx
 
 from ..llm import ProviderError, Registry
 from ..llm.openai_compat import OpenAICompatProvider, _error_message
-from . import local_voice
+from ..llm.speech import SpeechProvider
+from . import deepgram, elevenlabs, local_voice, transcript
 from .config import data_dir
 
 NO_STT = ("Speech-to-text is not set up. Run `jarvis voice setup` to install the built-in voice, "
@@ -55,6 +56,19 @@ def speech_type(registry: Registry) -> str:
     return "audio/wav" if voice_engine(registry, "tts") == "local" else "audio/mpeg"
 
 
+def _elevenlabs(registry: Registry, what: str) -> tuple[SpeechProvider, str] | None:
+    """The provider and model when the ``stt`` or ``tts`` route is ElevenLabs."""
+    parsed = registry.split_route(registry.settings.section("voice").get(what))
+    if parsed is None:
+        return None
+    provider = registry.get(parsed[0])
+    if not isinstance(provider, SpeechProvider) or provider.spec.id != "elevenlabs":
+        return None
+    if not parsed[1]:
+        raise MediaError(f"No {provider.spec.label} model is set. Set `voice.{what}` to provider/model in settings.")
+    return provider, parsed[1]
+
+
 def _endpoint(registry: Registry, route: Any, what: str, setting: str) -> tuple[OpenAICompatProvider, str]:
     parsed = registry.split_route(route if isinstance(route, str) else None)
     if parsed is None or not parsed[1]:
@@ -65,11 +79,23 @@ def _endpoint(registry: Registry, route: Any, what: str, setting: str) -> tuple[
     return provider, parsed[1]
 
 
+def _deepgram(registry: Registry, route: Any) -> tuple[str, str | None] | None:
+    """The route split, when it names Deepgram, which has its own API (``runtime/deepgram.py``)."""
+    parsed = registry.split_route(route if isinstance(route, str) else None)
+    return parsed if parsed and parsed[0] == "deepgram" else None
+
+
 def _fail(what: str, response: httpx.Response) -> MediaError:
     return MediaError(f"{what} failed ({response.status_code}): {_error_message(response.text)}")
 
 
 async def transcribe(registry: Registry, audio: bytes, filename: str, mime: str, language: str | None = None) -> str:
+    """What was said, cleaned up as the user's voice settings ask."""
+    text = await _heard(registry, audio, filename, mime, language)
+    return transcript.clean(text, registry.settings.section("voice"))
+
+
+async def _heard(registry: Registry, audio: bytes, filename: str, mime: str, language: str | None) -> str:
     engine = voice_engine(registry, "stt")
     if engine is None:
         raise MediaError(_nothing_set_up("stt", NO_STT))
@@ -80,11 +106,25 @@ async def transcribe(registry: Registry, audio: bytes, filename: str, mime: str,
             return await local_voice.transcribe(audio, filename, mime)
         except local_voice.VoiceError as exc:
             raise MediaError(str(exc)) from exc
-    provider, model = _endpoint(registry, registry.settings.section("voice").get("stt"), "speech-to-text", "voice.stt")
+    settings = registry.settings.section("voice")
+    if route := _deepgram(registry, settings.get("stt")):
+        try:
+            return await deepgram.transcribe(registry.get(route[0]), route[1], audio, mime, language,
+                                             settings.get("vocabulary"))
+        except deepgram.DeepgramError as exc:
+            raise MediaError(str(exc)) from exc
+    if eleven := _elevenlabs(registry, "stt"):
+        try:
+            return await elevenlabs.transcribe(*eleven, audio, filename, mime, language, settings.get("vocabulary"))
+        except elevenlabs.ElevenLabsError as exc:
+            raise MediaError(str(exc)) from exc
+    provider, model = _endpoint(registry, settings.get("stt"), "speech-to-text", "voice.stt")
     headers = {"Authorization": f"Bearer {provider.api_key}"} if provider.api_key else {}
     data = {"model": model, "response_format": "json"}
     if language:
         data["language"] = language
+    if words := transcript.vocabulary(registry.settings.section("voice")):
+        data["prompt"] = ", ".join(words)
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             response = await client.post(f"{provider.base_url}/audio/transcriptions", headers=headers, data=data,
@@ -103,7 +143,7 @@ async def transcribe(registry: Registry, audio: bytes, filename: str, mime: str,
 async def speak(registry: Registry, text: str, voice: str | None = None) -> AsyncIterator[bytes]:
     """Audio for ``text``, streamed, so playback can start before synthesis ends.
 
-    MP3 from a speech server, WAV from the built-in voice. ``speech_type()`` says which.
+    MP3 from a speech server or ElevenLabs, WAV from the built-in voice. ``speech_type()`` says which.
     """
     settings = registry.settings.section("voice")
     engine = voice_engine(registry, "tts")
@@ -116,6 +156,20 @@ async def speak(registry: Registry, text: str, voice: str | None = None) -> Asyn
             async for chunk in local_voice.speak(text, local_voice.pick_voice(voice or settings.get("voice"))):
                 yield chunk
         except local_voice.VoiceError as exc:
+            raise MediaError(str(exc)) from exc
+        return
+    if route := _deepgram(registry, settings.get("tts")):
+        try:
+            async for chunk in deepgram.speak(registry.get(route[0]), route[1], text, voice, settings.get("voice")):
+                yield chunk
+        except deepgram.DeepgramError as exc:
+            raise MediaError(str(exc)) from exc
+        return
+    if eleven := _elevenlabs(registry, "tts"):
+        try:
+            async for chunk in elevenlabs.speak(*eleven, text, voice or settings.get("voice")):
+                yield chunk
+        except elevenlabs.ElevenLabsError as exc:
             raise MediaError(str(exc)) from exc
         return
     provider, model = _endpoint(registry, settings.get("tts"), "text-to-speech", "voice.tts")
@@ -180,7 +234,7 @@ def capabilities(registry: Registry) -> dict[str, Any]:
     """
     def ready(route: Any) -> bool:
         parsed = registry.split_route(route if isinstance(route, str) else None)
-        return bool(parsed and parsed[1])
+        return bool(parsed and (parsed[1] or parsed[0] == "deepgram"))  # Deepgram has default models
     voice = registry.settings.section("voice")
     works: dict[str, bool] = {}
     engines: dict[str, str | None] = {}

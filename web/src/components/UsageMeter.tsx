@@ -31,9 +31,28 @@ function chatTotals(saved: Usage | null | undefined, entries: { role: string }[]
 function Bar({ share, warn }: { share: number; warn?: boolean }) {
   return (
     <span className="block h-1 w-full overflow-hidden rounded-full bg-line" aria-hidden>
-      <span className={clsx('block h-full rounded-full', share >= 0.9 && warn ? 'bg-danger' : share > 0.8 ? 'bg-warn' : 'bg-accent')}
+      <span className={clsx('block h-full rounded-full', { danger: 'bg-danger', warn: 'bg-warn', accent: 'bg-accent' }[tone(share, warn)])}
         style={{ width: `${Math.max(Math.min(share, 1) * 100, 2)}%` }} />
     </span>
+  )
+}
+
+function tone(share: number, warn?: boolean) {
+  return share >= 0.9 && warn ? 'danger' : share > 0.8 ? 'warn' : 'accent'
+}
+
+/** How full the context is, as a ring that fills clockwise from the top. */
+function Ring({ share }: { share: number }) {
+  const radius = 6
+  const length = 2 * Math.PI * radius
+  const filled = Math.max(Math.min(share, 1), 0.02) * length
+  const colour = { danger: 'text-danger', warn: 'text-warn', accent: 'text-accent' }[tone(share, true)]
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" className="block shrink-0 -rotate-90" aria-hidden>
+      <circle cx="8" cy="8" r={radius} fill="none" strokeWidth="2" className="stroke-line" />
+      <circle cx="8" cy="8" r={radius} fill="none" strokeWidth="2" strokeLinecap="round" stroke="currentColor"
+        className={colour} strokeDasharray={`${filled} ${length}`} />
+    </svg>
   )
 }
 
@@ -78,7 +97,7 @@ export function UsageMeter() {
     <div ref={root} onKeyDown={(event) => { if (open && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() } }}>
       <button ref={button} type="button" aria-haspopup="dialog" aria-expanded={open} aria-label={`${label}. Show usage`} title={label}
         onClick={() => setOpen(!open)} className="flex h-8 items-center gap-1.5 rounded-md px-1.5 text-[12px] text-muted hover:bg-sunken hover:text-ink">
-        {share !== null && <span className="block w-10"><Bar share={share} /></span>}
+        {share !== null && <Ring share={share} />}
         <span className="mono whitespace-nowrap">{share !== null ? `${Math.round(share * 100)}%` : context?.used ? compactNumber(context.used) : 'Usage'}</span>
       </button>
 

@@ -39,6 +39,9 @@ voice:                          # a voice that runs on this computer downloads w
   tts: null                     # local, or provider/model for a speech server; empty uses local once it is installed
   voice: null                   # a built-in voice (alba, anna, charles, eve, george, jane, michael), or a name your TTS server accepts
   wake_word: null               # the word that starts listening in voice mode in the web UI
+  replace: {}                   # heard phrase: written form, for example {"git hub": GitHub}; whole words, any case
+  vocabulary: []                # words and names a speech server should know; the built-in voice does not use them
+  remove_fillers: true          # drop um, uh, erm and doubled words ("the the"); English, so false for other languages
 
 memory:
   auto: true                    # Jarvis saves and updates memory from chats by itself; false saves only when you ask

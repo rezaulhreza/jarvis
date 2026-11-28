@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from .. import __version__
 from ..llm import ProviderError
 from ..llm.catalog import BY_ID, flag
-from ..runtime import computer, local_voice, media
+from ..runtime import computer, local_voice, media, transcript
 from ..runtime.agent import Agent, Turn
 from ..runtime.artifacts import ArtifactError
 from ..runtime.config import EFFORTS, PERMISSION_MODES, ConfigError
@@ -234,6 +234,8 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         if section not in _SECTIONS:
             raise HTTPException(404, "Unknown settings section.")
         current = services.settings.section(section)
+        if section == "voice":
+            current = _words_update(current, body)  # these are not text, so the loop below does not take them
         for key in _SECTIONS[section]:
             if key in body and key in _ROUTE_FIELDS and not (section == "voice" and body[key] == "local"):
                 _check_route(services, key, body[key])  # voice.stt and voice.tts may also be "local", the built-in voice
@@ -924,6 +926,12 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
                                       file.content_type or "audio/webm", language)
         return {"text": text}
 
+    @app.post("/api/voice/clean")
+    async def clean_transcript(body: dict[str, Any]):
+        """The Try box in settings: what the saved voice settings make of a sentence."""
+        text = str(body.get("text") or "")[:4000]
+        return {"text": transcript.clean(text, services.settings.section("voice"))}
+
     @app.get("/api/voice/local")
     async def local_voice_status():
         """The built-in voice: its state, its size on disk and the download in progress."""
@@ -1254,9 +1262,33 @@ def _sections(services: Services) -> dict[str, dict[str, Any]]:
         stored = services.settings.section(name)
         out[name] = {key: (bool(stored.get(key)) if key in _SECRET_FIELDS else stored.get(key)) for key in keys
                      if isinstance(stored.get(key), (str, type(None)))}
+    out["voice"].update(transcript.settings_of(services.settings.section("voice")))
     merged = computer.settings_of(services.settings.section("computer"))
     out["computer"] = {key: merged[key] for key in _COMPUTER_FIELDS}
     return out
+
+
+def _words_update(current: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """The voice section with the word settings from ``body``. A default value is not written to the file."""
+    updated = dict(current)
+    for key, check, expected in (
+        ("replace", lambda value: isinstance(value, dict) and all(
+            heard.strip() and isinstance(written, str) for heard, written in value.items()),
+         "a map of heard phrase to written form"),
+        ("vocabulary", lambda value: isinstance(value, list) and all(isinstance(word, str) for word in value),
+         "a list of words"),
+        ("remove_fillers", lambda value: isinstance(value, bool), "true or false"),
+    ):
+        if key not in body:
+            continue
+        if body[key] is not None and not check(body[key]):
+            raise HTTPException(400, f"{key} must be {expected}.")
+        value = transcript.settings_of({key: body[key]})[key]
+        if value == transcript.settings_of({})[key]:
+            updated.pop(key, None)
+        else:
+            updated[key] = value
+    return updated
 
 
 _COMPUTER_FIELDS = ("enabled", "pointer", "max_actions")

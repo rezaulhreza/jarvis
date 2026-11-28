@@ -316,7 +316,7 @@ export function Sidebar() {
           </svg>
           Jarvis
         </span>
-        <button type="button" className="icon-btn" onClick={() => actions.startChatIn(null)} aria-label="New chat" title="New chat (Ctrl+Shift+O)"><SquarePen size={16} /></button>
+        <button type="button" className="icon-btn" onClick={() => actions.startChatIn(null)} aria-label="New chat" title="New chat (Ctrl+N or Ctrl+Shift+O)"><SquarePen size={16} /></button>
         <button type="button" className="icon-btn max-md:hidden" onClick={() => actions.toggleChatList()} aria-label="Hide the chat list" title="Hide the chat list (Ctrl+B)"><PanelLeft size={17} /></button>
       </div>
       <div className="relative shrink-0 px-2">

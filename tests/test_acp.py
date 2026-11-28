@@ -124,6 +124,21 @@ FAKE_AGENT = textwrap.dedent('''
                     if message.get("method") == "session/cancel":
                         send({"id": mid, "result": {"stopReason": "cancelled"}})
                         break
+            elif "question" in text:
+                send({"id": 800, "method": "elicitation/create", "params": {
+                    "mode": "form", "sessionId": session, "message": "Which area first?",
+                    "requestedSchema": {"type": "object", "required": ["area"], "properties": {
+                        "area": {"type": "string", "title": "Area", "oneOf": [
+                            {"const": "auth", "title": "Login and sessions"},
+                            {"const": "files", "title": "File uploads"}]},
+                        "area_custom": {"type": "string", "title": "Area (other)"}}}}})
+                while True:
+                    answer = read()
+                    if answer.get("id") == 800 and "method" not in answer:
+                        break
+                update(session, {"sessionUpdate": "agent_message_chunk",
+                                 "content": {"type": "text", "text": json.dumps(answer["result"], sort_keys=True)}})
+                send({"id": mid, "result": {"stopReason": "end_turn"}})
             elif "fail" in text:
                 send({"id": mid, "error": {"code": -32603, "message": "Internal error", "data": "rate limit reached"}})
             elif "crash" in text:
@@ -188,7 +203,8 @@ async def test_text_thinking_plan_and_a_tool_call_with_updates(fake):
     sent = received()
     init = next(m for m in sent if m.get("method") == "initialize")["params"]
     assert init["protocolVersion"] == 1
-    assert init["clientCapabilities"] == {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}
+    assert init["clientCapabilities"] == {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
+                                          "elicitation": {"form": {}}}
     new = next(m for m in sent if m.get("method") == "session/new")["params"]
     assert new == {"cwd": str(tmp_path.resolve()), "mcpServers": []}
     prompt = next(m for m in sent if m.get("method") == "session/prompt")["params"]["prompt"]
@@ -363,3 +379,43 @@ def test_presets_check_only_that_the_command_exists():
     for spec in BY_ID.values():
         if spec.driver == "acp":
             assert spec.command and spec.kind == "agent"
+
+
+async def test_an_agent_question_shows_in_jarvis_and_sends_the_answer(fake):
+    provider, received, tmp_path = fake
+    asked = []
+
+    async def ask(question, options, multiple):
+        asked.append((question, options, multiple))
+        return "File uploads"
+
+    events = await _collect(provider, _request("question", tmp_path, ask=ask))
+    assert asked == [("Which area first?\n\nArea", ["Login and sessions", "File uploads"], False)]
+    text = "".join(e["text"] for e in events if e.type == "text.delta")
+    assert json.loads(text) == {"action": "accept", "content": {"area": "files"}}
+
+
+async def test_an_agent_question_is_declined_when_no_one_can_answer(fake):
+    provider, received, tmp_path = fake
+    events = await _collect(provider, _request("question", tmp_path))
+    assert json.loads("".join(e["text"] for e in events if e.type == "text.delta")) == {"action": "decline"}
+
+
+def test_form_fields_map_choices_typed_answers_and_other_types():
+    from jarvis.llm.acp import _form_fields
+    fields = _form_fields({"required": ["pick"], "properties": {
+        "pick": {"type": "string", "title": "Pick", "oneOf": [{"const": "a", "title": "A"}, {"const": "b", "title": "B"}]},
+        "pick_custom": {"type": "string"},
+        "many": {"type": "array", "items": {"anyOf": [{"const": 1, "title": "One"}, {"const": 2, "title": "Two"}]}},
+        "ok": {"type": "boolean", "description": "Go on?"},
+        "count": {"type": "integer"},
+        "note": {"type": "string"}}})
+    by_key = {field.key: field for field in fields}
+    assert set(by_key) == {"pick", "many", "ok", "count", "note"}
+    assert by_key["pick"].answer("B") == {"pick": "b"}
+    assert by_key["pick"].answer("something else") == {"pick_custom": "something else", "pick": "a"}
+    assert by_key["many"].multiple and by_key["many"].answer("One, Two") == {"many": [1, 2]}
+    assert by_key["ok"].options == [("Yes", True), ("No", False)] and by_key["ok"].answer("No") == {"ok": False}
+    assert by_key["count"].answer("3") == {"count": 3} and by_key["count"].answer("many") == {}
+    assert by_key["note"].answer("hi") == {"note": "hi"}
+    assert _form_fields(None) == [] and _form_fields({"properties": "x"}) == []

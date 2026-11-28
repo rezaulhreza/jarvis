@@ -55,6 +55,9 @@ def _build(spec: Spec, config: dict[str, Any]) -> Provider:
     if spec.driver == "acp":
         from .acp import AcpProvider
         return AcpProvider(spec, config)
+    if spec.driver == "speech":
+        from .speech import SpeechProvider
+        return SpeechProvider(spec, config)
     from .openai_compat import OpenAICompatProvider
     return OpenAICompatProvider(spec, config)
 
