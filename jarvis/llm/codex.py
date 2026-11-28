@@ -132,10 +132,17 @@ class _AppServer:
             process.terminate()
             await asyncio.wait_for(process.wait(), 3)
         except (ProcessLookupError, asyncio.TimeoutError):
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
+            _kill(process)
+        except asyncio.CancelledError:
+            _kill(process)  # a cancelled request must not leave Codex running
+            raise
+
+
+def _kill(process: asyncio.subprocess.Process) -> None:
+    try:
+        process.kill()
+    except ProcessLookupError:
+        pass
 
 
 class CodexProvider(Provider):

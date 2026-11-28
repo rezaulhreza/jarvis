@@ -17,7 +17,7 @@ from collections import deque
 from collections.abc import AsyncIterator
 from typing import Any
 
-from ..runtime.tools import find_program, kill_tree, own_group
+from ..runtime.tools import find_program, own_group, stop_process
 from . import types as ev
 from .base import Provider
 from .convert import images, picture, transcript, user_text
@@ -141,23 +141,12 @@ class _Agent:
                 await self.send(_unsupported(message))
 
     async def close(self) -> None:
-        process = self._process
-        if process is not None and process.returncode is None:
-            if process.stdin:
-                try:
-                    process.stdin.close()
-                except (OSError, RuntimeError):
-                    pass
-            try:
-                await asyncio.wait_for(process.wait(), 2)
-            except asyncio.TimeoutError:
-                await asyncio.to_thread(kill_tree, process)
-                try:
-                    await asyncio.wait_for(process.wait(), 2)
-                except asyncio.TimeoutError:
-                    pass
-        if self._stderr_task:
-            self._stderr_task.cancel()
+        try:
+            if self._process is not None:
+                await stop_process(self._process)
+        finally:
+            if self._stderr_task:
+                self._stderr_task.cancel()
 
 
 class AcpProvider(Provider):
