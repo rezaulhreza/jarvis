@@ -1,5 +1,5 @@
 import { learnModelName } from './format'
-import type { AppState, Block, ChatSettings, FolderList, Limits, LocalVoice, ModelRow, Project, ProviderRow, RewindResult, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
+import type { AppState, Block, ChatSettings, FolderList, Limits, LocalVoice, MemoryChange, ModelRow, Project, ProviderRow, RewindResult, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
 
 export interface Skill { name: string; description: string; body: string; own: boolean }
 
@@ -137,6 +137,9 @@ export const api = {
   memory: () => request<{ user: string; memory: string; skills: { name: string; description: string }[] }>('/api/memory'),
   setMemory: (fields: { user?: string; memory?: string }) =>
     request<{ user: string; memory: string; skills: { name: string; description: string }[] }>('/api/memory', json('PUT', fields)),
+
+  undoMemoryChange: (id: string) =>
+    request<{ change: MemoryChange }>(`/api/memory/changes/${encodeURIComponent(id)}/undo`, { method: 'POST' }),
 
   knowledge: () =>
     request<{ stats: Record<string, unknown>; sources: { source: string; title: string; kind: string; chunks: number; updated_at: number }[] }>('/api/knowledge'),

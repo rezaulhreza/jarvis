@@ -26,7 +26,7 @@ The camera button in the message box opens a small preview of your camera. Drag 
 
 It uses the tools of any MCP server that you connect.
 
-Jarvis keeps two Markdown notes up to date, one about you and one for itself, and it can search your earlier chats. `jarvis memory` shows the notes, and you can edit them.
+Jarvis keeps two Markdown notes up to date, one about you and one for itself, and it can search your earlier chats. Each change to the notes shows in the chat, and you can undo it there. `jarvis memory` shows the notes, and you can edit them. [Memory](memory.md) tells how it works and how to turn it off.
 
 After work with several steps, Jarvis can write the procedure down as a skill, and use it again when the same task comes back. You can install skills too.
 

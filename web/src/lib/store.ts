@@ -194,7 +194,11 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
     return
   }
   let index = liveIndex(entries)
-  if (index === -1) {
+  if (index === -1 && event.type === 'memory') {
+    // The memory review runs after the answer; its changes join the answer that just ended.
+    index = entries.map((entry) => entry.role).lastIndexOf('assistant')
+    if (index === -1) return
+  } else if (index === -1) {
     if (event.type !== 'turn.start') return // a late event of a turn this view no longer follows
     entries = [...entries, emptyTurn(`live${++sequence}`)]
     index = entries.length - 1

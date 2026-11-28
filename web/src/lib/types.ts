@@ -34,7 +34,10 @@ export interface StoredMessage {
   id: number
   role: 'user' | 'assistant'
   content: Block[]
-  meta: { provider?: string; model?: string; model_name?: string; usage?: Usage; stop?: string; error?: TurnError; origin?: MessageOrigin; checkpoint?: boolean }
+  meta: {
+    provider?: string; model?: string; model_name?: string; usage?: Usage; stop?: string; error?: TurnError; origin?: MessageOrigin; checkpoint?: boolean
+    memory?: MemoryChange[]
+  }
   created_at: number
 }
 
@@ -165,7 +168,19 @@ export type Item =
   | { kind: 'thinking'; id: string; text: string; done: boolean }
   | ToolItem
   | { kind: 'notice'; id: string; level: string; text: string }
+  | { kind: 'memory'; id: string; change: MemoryChange }
   | QuestionItem
+
+/** One change to the memory files. source: chat (the memory tool), review (the memory review) or user. */
+export interface MemoryChange {
+  id: string
+  target: 'user' | 'memory'
+  action: 'add' | 'update' | 'remove'
+  old: string | null
+  new: string | null
+  source: 'chat' | 'review' | 'user'
+  undone?: boolean
+}
 
 export interface QuestionItem {
   kind: 'question'

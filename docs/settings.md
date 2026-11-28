@@ -37,7 +37,7 @@ Your data is in `~/.jarvis`. Set `JARVIS_DATA_DIR` to move it.
 |---|---|
 | `sessions.db` | Your chats |
 | `projects.json` | The folders you opened as projects |
-| `memory/` | What Jarvis remembers about you, and its own notes |
+| `memory/` | What Jarvis remembers about you, its own notes, and the list of recent changes. See [Memory](memory.md) |
 | `skills/` | Skills |
 | `workflows/` | Saved prompts |
 | `knowledge/` | The knowledge base index |

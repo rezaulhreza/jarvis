@@ -69,7 +69,7 @@ COMMANDS = {
     "/context": "Show context and token use",
     "/providers": "Show which providers are ready",
     "/usage": "Show subscription limits and tokens used",
-    "/memory": "Show what Jarvis remembers",
+    "/memory": "Show what Jarvis remembers. /memory undo takes back the last change this chat made",
     "/goal": "Keep working until a goal is met: /goal <condition>, /goal clear",
     "/remember": "Save a fact to memory: /remember <text>",
     "/side": "Open this chat's side chat (a copy of it), or go back from it",
@@ -257,6 +257,12 @@ class Note(Static):
     def __init__(self, text: str, level: str = "info"):
         style = {"warning": "$warning", "error": "$error"}.get(level, "dim")
         super().__init__(markup(f"[{style}]· {escape(text)}[/]"), classes="note")
+
+
+def memory_note(change: dict[str, Any]) -> Note:
+    """A memory change, shown as a quiet line. /memory undo takes it back."""
+    from ..runtime.memory import describe
+    return Note(describe(change))
 
 
 def goal_note(content: list[dict[str, Any]]) -> Note:
@@ -559,6 +565,8 @@ class JarvisApp(App[None]):
                 card.images = len(item.get("images") or [])
                 card.state = "error" if card.is_error else "ok"
                 card.refresh_body()
+        for change in message.get("meta", {}).get("memory") or []:
+            await self.add(memory_note(change))
         error = message.get("meta", {}).get("error")
         if error:
             await self.add(ErrorCard(error))
@@ -702,12 +710,25 @@ class JarvisApp(App[None]):
         self._started = time.monotonic()
         self._answer = self._stream = self._thinking = None
         self._live = []
-        async for event in self.turn.events():
+        turn, seen = self.turn, 0
+        async for event in turn.events():
+            seen += 1
             await self.handle(event)
+            if event["type"] == "turn.end":
+                break  # a memory review may still run; its changes follow on their own
+        self.run_worker(self.late_events(turn, seen), exclusive=False)
         if self.queued:
             text = self.queued.pop(0)
             self.show_queue()
             await self.send(text)
+
+    async def late_events(self, turn: Any, seen: int) -> None:
+        """Memory changes from the review that runs after the answer, shown while the chat stays open."""
+        index = 0
+        async for event in turn.events():
+            index += 1
+            if index > seen and event["type"] == "memory" and self.session_id == turn.session_id:
+                await self.add(memory_note(event["change"]))
 
     async def handle(self, event: dict[str, Any]) -> None:
         kind = event["type"]
@@ -789,6 +810,8 @@ class JarvisApp(App[None]):
             self._usage, self._ctx = event["usage"], event["context"]
         elif kind == "notice":
             await self.add(Note(event["text"], event["level"]))
+        elif kind == "memory":
+            await self.add(memory_note(event["change"]))
         elif kind == "turn.end":
             await self.end_answer()
             self._live = []
@@ -870,7 +893,7 @@ class JarvisApp(App[None]):
                     "/model": self.action_pick_model, "/mode": self.cmd_mode, "/effort": self.cmd_effort,
                     "/persona": self.cmd_persona, "/compact": self.cmd_compact, "/undo": self.cmd_undo, "/rewind": self.cmd_rewind,
                     "/context": self.cmd_context,
-                    "/providers": self.cmd_providers, "/memory": self.cmd_memory,
+                    "/providers": self.cmd_providers,
                     "/theme": self.cmd_theme, "/quit": self.cmd_quit, "/exit": self.cmd_quit, "/usage": self.cmd_usage,
                     "/side": self.cmd_side, "/voice": self.cmd_voice}
         if name == "/cwd":
@@ -879,6 +902,8 @@ class JarvisApp(App[None]):
             await self.cmd_project(argument)
         elif name == "/remember":
             await self.cmd_remember(argument)
+        elif name == "/memory":
+            await self.cmd_memory(argument)
         elif name == "/goal":
             await self.cmd_goal(argument)
         elif name == "/copy":
@@ -1082,9 +1107,19 @@ class JarvisApp(App[None]):
                          f"{tokens(row['input'] + row['cache_read'] + row['cache_write'])} in · {tokens(row['output'])} out[/]")
         await self.add(Static(markup("\n".join(lines))))
 
-    async def cmd_memory(self) -> None:
-        text = self.services.memory.prompt() or "Nothing saved yet."
-        await self.add(Markdown(text))
+    async def cmd_memory(self, argument: str = "") -> None:
+        from ..runtime.memory import MemoryError_, describe
+        if argument != "undo":
+            await self.add(Markdown(self.services.memory.prompt() or "Nothing saved yet."))
+            return
+        changes = [row for row in self.services.memory.changes(session_id=self.session_id) if not row.get("undone")]
+        if not self.session_id or not changes:
+            await self.add(Note("This chat made no memory change to undo."))
+            return
+        try:
+            await self.add(Note(f"Undone. {describe(self.services.memory.undo(changes[0]['id']))}"))
+        except MemoryError_ as exc:
+            await self.add(Note(str(exc), "error"))
 
     async def cmd_goal(self, argument: str) -> None:
         if self.session_id is None:

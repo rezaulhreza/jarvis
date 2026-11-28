@@ -81,6 +81,8 @@ def harness(services, tmp_path):
         services.settings.set_provider("fake", base_url="http://fake")
         services.registry._cache["fake"] = (services.settings.provider("fake"), provider)
         services.settings.set_chat(provider="fake", model="fake-model", permission_mode=mode)
+        # The memory review is a model call of its own; tests that are about memory turn it on.
+        services.settings.set_section("memory", {"auto": False})
         session = services.store.create_session(cwd=str(work))
         return Agent(services), provider, session
 

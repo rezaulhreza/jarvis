@@ -407,6 +407,18 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             raise HTTPException(400, str(exc)) from exc
         return await memory()
 
+    @app.get("/api/memory/changes")
+    async def memory_changes(limit: int = 50):
+        """The newest memory changes first, with where each came from: chat, review or user."""
+        return {"changes": services.memory.changes(max(1, min(limit, 300)))}
+
+    @app.post("/api/memory/changes/{change_id}/undo")
+    async def undo_memory_change(change_id: str):
+        try:
+            return {"change": services.memory.undo(change_id)}
+        except MemoryError_ as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.get("/api/skills")
     async def skills():
         own = services.root / "skills"
