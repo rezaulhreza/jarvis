@@ -1,7 +1,7 @@
 // Turns stream events into what the transcript shows. Stored messages go through
 // the same shapes, so a finished turn looks the same live and after a reload.
 
-import type { AssistantEntry, Block, Entry, Item, ServerEvent, StoredMessage, ToolImage, ToolItem, ToolMeta, TurnError, Usage } from './types'
+import type { AssistantEntry, Block, Entry, Item, MemoryChange, ServerEvent, StoredMessage, ToolImage, ToolItem, ToolMeta, TurnError, Usage } from './types'
 
 /** The tool behind question cards. Its own tool card is not shown. */
 export const ASK_USER = 'ask_user'
@@ -132,6 +132,11 @@ export function applyEvent(turn: AssistantEntry, event: ServerEvent): AssistantE
       }
     case 'notice':
       return { ...turn, items: [...closeThinking(items), { kind: 'notice', id: nextId('n'), level: event.level as string, text: event.text as string }] }
+    case 'memory': {
+      const change = event.change as MemoryChange
+      if (items.some((item) => item.kind === 'memory' && item.id === change.id)) return turn
+      return { ...turn, items: [...closeThinking(items), { kind: 'memory', id: change.id, change }] }
+    }
     case 'usage':
       return { ...turn, usage: event.usage as Usage }
     case 'turn.end': {
@@ -174,6 +179,7 @@ function assistantFromBlocks(message: StoredMessage): AssistantEntry {
       items = upsertTool(items, block.tool_use_id, { output: block.output ?? '', status: block.is_error ? 'error' : 'ok', meta: block.meta ?? {}, images: block.images ?? [] })
     }
   }
+  for (const change of message.meta?.memory ?? []) items.push({ kind: 'memory', id: change.id, change })
   const stop = message.meta?.stop
   return {
     role: 'assistant',

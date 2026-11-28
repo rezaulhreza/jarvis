@@ -50,6 +50,23 @@ _SUMMARISE = ("Summarise the conversation below so the work can continue without
               "decisions made, facts found, files and commands that matter, and what is still open. "
               "Write plain notes, no preamble.")
 
+_REVIEW = """You keep the long-term memory of a personal assistant. Read the saved entries and the conversation, \
+then decide what to change so that later conversations go better.
+
+Save only what stays true and will matter again: who the user is, their preferences and projects, corrections \
+they made, facts about their machine and tools. Do not save the task of the moment, passing details, guesses, \
+passwords, keys or other secrets. Each entry is one short sentence.
+
+Answer with one change per line, in exactly these forms:
+ADD user: <a fact about the user>
+ADD memory: <a note of your own, such as a lesson or an environment fact>
+UPDATE user 2: <the corrected entry>
+The number is the number of a saved entry below. When a saved entry is wrong or out of date, update it \
+instead of adding a second one. Answer NONE when nothing should change. Most conversations need no change."""
+REVIEW_CHANGES = 5  # the most changes one review makes
+REVIEW_TEXT = 24_000  # characters of conversation a review reads, the newest kept
+_REVIEW_LINE = re.compile(r"^[\s*\-\d.)]*(ADD|UPDATE)\s+(user|memory)\b\s*#?(\d+)?\s*[:\-]\s*(.+)$", re.IGNORECASE)
+
 
 # Programs that only read. In auto mode a command made of these runs without a question.
 _READ_ONLY = {"ls", "pwd", "cat", "head", "tail", "wc", "grep", "rg", "find", "which", "echo", "date", "whoami",
@@ -338,6 +355,8 @@ class Agent:
             return "The conversation is too short to compact."
         cut = user_ids[-KEEP_TURNS]
         old = [m for m in messages if already < m["id"] < cut]
+        saved = await self.review_memory(session_id, force=True)  # the last full look at these messages
+        session = store.session(session_id) or session
         earlier = session["state"].get("compact", {}).get("summary", "")
         body = (f"Summary so far:\n{earlier}\n\n" if earlier else "") + transcript(old, limit=200_000)
         provider_id, model = await self._summary_route(session)
@@ -350,8 +369,41 @@ class Agent:
         for key in [k for k in state if k.startswith("provider:")]:
             del state[key]  # remote sessions hold the old history; start them again from the summary
         state.pop("context", None)
+        state.pop("memory_prompt", None)  # the prefix changes anyway, so the next turn reads memory again
         store.update_session(session_id, state=state)
-        return f"Compacted {len(old)} messages into a summary."
+        note = f" Memory: {len(saved)} change{'s' if len(saved) != 1 else ''} saved." if saved else ""
+        return f"Compacted {len(old)} messages into a summary.{note}"
+
+    async def review_memory(self, session_id: str, force: bool = False) -> list[dict[str, Any]]:
+        """Read the chat since the last review and save what is worth keeping. Returns the changes made.
+
+        It runs every ``memory.review_every`` user messages, and with ``force`` before a compaction.
+        A failed model call changes nothing, and the next review reads the same messages again.
+        """
+        settings = self.services.settings.memory
+        if not settings["auto"] or (not force and not settings["review_every"]):
+            return []
+        if decide(self.services.settings.chat["permission_mode"], "edit") != "allow":
+            return []
+        store = self.services.store
+        session = store.session(session_id)
+        if session is None:
+            return []
+        since = session["state"].get("memory_reviewed", 0)
+        messages = [m for m in store.messages(session_id) if m["id"] > since]
+        typed = [m for m in messages if m["role"] == "user" and not m["meta"].get("origin")]
+        if not typed or (not force and len(typed) < settings["review_every"]):
+            return []
+        memory = self.services.memory
+        saved = "\n".join(f"{target} {number}: {entry}" for target in ("user", "memory")
+                          for number, entry in enumerate(memory.entries(target), 1)) or "(nothing saved yet)"
+        prompt = (f"{_REVIEW}\n\n<saved_entries>\n{saved}\n</saved_entries>\n\n"
+                  f"<conversation>\n{transcript(messages, limit=REVIEW_TEXT)}\n</conversation>")
+        provider_id, model = await self._summary_route(session)
+        answer = await complete(self.services.registry.get(provider_id), model, prompt)
+        current = store.session(session_id) or session
+        store.update_session(session_id, state={**current["state"], "memory_reviewed": messages[-1]["id"]})
+        return apply_review(memory, answer, session_id)
 
     async def _summary_route(self, session: dict[str, Any]) -> tuple[str, str]:
         """The model for summaries and titles: the `fast` route when set, else the chat model."""
@@ -380,6 +432,35 @@ def _without_signed(content: list[Block]) -> list[Block]:
             continue
         cleaned.append({k: v for k, v in item.items() if k not in ("raw", "src")})
     return cleaned
+
+
+def apply_review(memory: Any, answer: str, session_id: str | None) -> list[dict[str, Any]]:
+    """Make the changes a memory review asked for. A review only adds and corrects; it never removes.
+
+    Lines that do not parse, and changes the memory refuses (a duplicate, too long, a full file), are skipped.
+    """
+    from .memory import MemoryError_
+    origin = {"source": "review", "session_id": session_id}
+    numbered = {target: memory.entries(target) for target in ("user", "memory")}
+    made: list[dict[str, Any]] = []
+    listener = made.append
+    memory.listeners.append(listener)
+    try:
+        for line in answer.splitlines():
+            match = _REVIEW_LINE.match(line.strip())
+            if not match or len(made) >= REVIEW_CHANGES:
+                continue
+            action, target, number, text = match.group(1).upper(), match.group(2).lower(), match.group(3), match.group(4)
+            try:
+                if action == "ADD":
+                    memory.add(target, text, origin)
+                elif number and 0 < int(number) <= len(numbered[target]):
+                    memory.update(target, numbered[target][int(number) - 1], text, origin)
+            except MemoryError_:
+                continue
+    finally:
+        memory.listeners.remove(listener)
+    return made
 
 
 class Turn:
@@ -412,6 +493,8 @@ class Turn:
         self._hooks = Hooks(self.services.settings.section("hooks"))
         self._checkpoint = self.services.checkpoints.start(session_id)
         self._saved_id: int | None = None  # the last assistant message saved during the turn
+        self._memory_changes: list[dict[str, Any]] = []  # memory changes this chat made during the turn
+        self._reviewing = False  # True while this turn runs a memory review; a review's changes belong to it
         self.provider_id, self.model, self.mode, self.effort = "", "", "auto", None
 
     # --- public --------------------------------------------------------
@@ -488,6 +571,7 @@ class Turn:
         store = self.services.store
         reason, error = "end", None
         assistant_id: int | None = None
+        self.services.memory.listeners.append(self._on_memory)
         try:
             session = store.session(self.session_id)
             if session is None:
@@ -531,6 +615,8 @@ class Turn:
                             "usage": self._usage, "stop": reason}
                     if error:
                         meta["error"] = error
+                    if self._memory_changes:
+                        meta["memory"] = list(self._memory_changes)
                     assistant_id = store.add_message(self.session_id, "assistant", self._blocks, meta)
                 self._mark_checkpoint(assistant_id)
                 current = store.session(self.session_id)
@@ -549,6 +635,17 @@ class Turn:
                 log.exception("on_stop hook failed")
             self._emit("turn.end", reason=reason, error=error, message_id=assistant_id, usage=self._usage,
                        context=self._context, checkpoint=self._checkpoint.path is not None)
+            # The memory review runs after the answer, so a slow local model never holds up the chat.
+            # The chat can take its next message now; the review's changes still reach the open event streams.
+            self.done = True
+            if reason == "end":
+                try:
+                    await self._review_memory(assistant_id)
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    log.exception("memory review failed")
+            self.services.memory.listeners.remove(self._on_memory)
             self._finish()
 
     async def _loop(self) -> None:
@@ -582,7 +679,8 @@ class Turn:
                 messages = messages + [{"role": "assistant", "content": list(self._blocks)}]
             request = Request(
                 model=self.model, messages=messages,
-                system=system_prompt(services, self.overrides.get("persona") or services.settings.chat["persona"], cwd),
+                system=system_prompt(services, self.overrides.get("persona") or services.settings.chat["persona"], cwd,
+                                     memory=self._memory_snapshot()),
                 tools=[] if provider.runs_tools else [ToolSpec(t.name, t.description, t.parameters) for t in tools],
                 effort=self.effort, cwd=cwd, permission_mode=self.mode,
                 state=dict(session.get("state", {}).get(f"provider:{self.provider_id}", {})),
@@ -640,6 +738,46 @@ class Turn:
                                                               "Keep working until the goal is met."}], "goal"))
             await self._loop()
         self._emit("notice", level="warning", text="Jarvis stopped before the goal was met. The goal is still set. Send a message to go on.")
+
+    # --- memory --------------------------------------------------------
+
+    def _on_memory(self, change: dict[str, Any]) -> None:
+        """Show a memory change this chat made, as it happens, so the user can see it and undo it."""
+        if change.get("session_id") != self.session_id or (change.get("source") == "review" and not self._reviewing):
+            return  # another chat's change, or the review of the turn before this one
+        self._memory_changes.append(change)
+        self._emit("memory", change=change)
+
+    async def _review_memory(self, assistant_id: int | None) -> None:
+        """The periodic memory review, after the turn is saved. Its changes go on the turn's message."""
+        before = len(self._memory_changes)
+        self._reviewing = True
+        try:
+            await self.agent.review_memory(self.session_id)
+        except ProviderError as exc:
+            self._emit("notice", level="info", text=f"Jarvis could not review its memory this time: {exc.message}")
+            return
+        finally:
+            self._reviewing = False
+        made = self._memory_changes[before:]
+        store = self.services.store
+        message = next((m for m in store.messages(self.session_id) if m["id"] == assistant_id), None) if made else None
+        if message:
+            store.update_message(assistant_id, message["content"],
+                                 {**message["meta"], "memory": [*message["meta"].get("memory", []), *made]})
+
+    def _memory_snapshot(self) -> str:
+        """The memory text for this chat's system prompt, taken once and kept.
+
+        A prompt that stays the same keeps the provider's prompt cache, and a local server's processed prefix,
+        valid. What the chat saves is in its own history already. A new chat, or a compaction, reads memory again.
+        """
+        session = self.services.store.session(self.session_id) or {}
+        state = session.get("state", {})
+        if "memory_prompt" not in state:
+            state = {**state, "memory_prompt": self.services.memory.prompt()}
+            self.services.store.update_session(self.session_id, state=state)
+        return str(state["memory_prompt"])
 
     def _mark_checkpoint(self, assistant_id: int | None) -> None:
         """Mark the turn's last assistant message as undoable, and unmark messages whose record was dropped."""
@@ -1153,10 +1291,13 @@ class Turn:
         if not used or not window or used / window < float(self.services.settings.chat["compact_at"]):
             return
         self._emit("notice", level="info", text="The chat is nearly full. Jarvis is summarising the older messages.")
+        self._reviewing = True  # compaction reviews memory first
         try:
             self._emit("notice", level="info", text=await self.agent.compact(self.session_id))
         except ProviderError as exc:
             self._emit("notice", level="warning", text=f"Could not compact: {exc.message}")
+        finally:
+            self._reviewing = False
 
     def _set_title(self, title: str) -> None:
         self.services.store.update_session(self.session_id, title=title)

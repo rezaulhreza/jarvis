@@ -17,12 +17,16 @@ _WORKING = """## How to work
 - Use your tools to find facts instead of guessing. Say what you did and what you found.
 - Report results as they are. If a command failed or you could not check something, say so.
 - Before you delete or overwrite something, look at it first.
-- When you learn a lasting fact about the user or this machine, save it with the memory tool.
+{memory}
 
 ## Output
 - Write GitHub-flavoured Markdown. Put code in fenced blocks with the language named.
 - Keep answers as short as the question allows. No filler and no closing offers."""
 
+
+_MEMORY_AUTO = ("- When you learn a lasting fact about the user or this machine, save it with the memory tool. "
+                "When a saved entry is out of date, update it instead of adding a second one.")
+_MEMORY_ASKED = "- Save to memory only when the user asks you to remember something."
 
 _INSTRUCTION_LIMIT = 20_000
 _PROJECT_FILES = ("JARVIS.md", "AGENTS.md", "CLAUDE.md")
@@ -161,8 +165,12 @@ def git_practice(cwd: str) -> str:
     return _GIT_PRACTICE.format(commands=commands)
 
 
-def system_prompt(services: Services, persona: str, cwd: str, runs_own_tools: bool = False) -> str:
-    parts = [services.persona_text(persona) or _DEFAULT_PERSONA, _WORKING]
+def system_prompt(services: Services, persona: str, cwd: str, runs_own_tools: bool = False,
+                  memory: str | None = None) -> str:
+    """The whole system prompt. ``memory`` is the memory text to use, such as the snapshot a chat took
+    at its start; None reads the files now."""
+    rule = _MEMORY_AUTO if services.settings.memory["auto"] else _MEMORY_ASKED
+    parts = [services.persona_text(persona) or _DEFAULT_PERSONA, _WORKING.format(memory=rule)]
     environment = [f"- Date: {date.today().isoformat()}", f"- System: {platform.system()} {platform.machine()}"]
     if cwd:
         environment.append(f"- Working folder: {cwd}")
@@ -173,7 +181,8 @@ def system_prompt(services: Services, persona: str, cwd: str, runs_own_tools: bo
     standing = instructions(services, cwd)
     if standing:
         parts.append(standing)
-    memory = services.memory.prompt()
+    if memory is None:
+        memory = services.memory.prompt()
     if memory:
         parts.append("# Memory\n" + memory)
     skills = services.skills.prompt()

@@ -769,6 +769,10 @@ class TelegramBot:
                 elif kind == "notice":
                     reply.status = event["text"]
                     await reply.soon()
+                elif kind == "memory":
+                    from ..runtime.memory import describe
+                    reply.status = describe(event["change"])
+                    await reply.soon()
                 elif kind == "approval.request":
                     await reply.close()
                     token = self._token(chat, "a", event["id"])
@@ -803,6 +807,7 @@ class TelegramBot:
                     await reply.soon()
                 elif kind == "turn.end":
                     end = event
+                    break  # a memory review may still run; the answer is complete
         finally:
             keeper.cancel()
         await reply.close()

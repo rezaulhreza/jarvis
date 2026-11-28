@@ -1,11 +1,12 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { AlertTriangle, ArrowDown, ChevronRight, CircleHelp, Info, Pencil, RotateCcw, Square, Target, Undo2, Volume2 } from 'lucide-react'
+import { AlertTriangle, ArrowDown, BookmarkCheck, ChevronRight, CircleHelp, Info, Pencil, RotateCcw, Square, Target, Undo2, Volume2 } from 'lucide-react'
 import clsx from 'clsx'
 import { compactNumber, modelName } from '../lib/format'
-import { actions, paneBusy, usePane, usePaneId, useStore } from '../lib/store'
+import { api } from '../lib/api'
+import { actions, paneBusy, toast, usePane, usePaneId, useStore } from '../lib/store'
 import { ASK_USER, changedFiles, turnText, userText } from '../lib/turn'
-import type { AssistantEntry, Entry, Item, QuestionItem, TurnError, UserEntry } from '../lib/types'
+import type { AssistantEntry, Entry, Item, MemoryChange, QuestionItem, TurnError, UserEntry } from '../lib/types'
 import { readAloud, useVoice, voiceSupport } from '../lib/voice'
 import { CopyButton, Markdown } from './Markdown'
 import { DocumentChip, FileMentions, Picture } from './Preview'
@@ -99,6 +100,41 @@ function Notice({ item }: { item: Extract<Item, { kind: 'notice' }> }) {
     <div className={clsx('flex items-start gap-2 text-[13.5px]', warning ? 'text-warn' : 'text-muted')}>
       {warning ? <AlertTriangle size={14} className="mt-[3px] shrink-0" aria-hidden /> : <Info size={14} className="mt-[3px] shrink-0" aria-hidden />}
       <span className="[overflow-wrap:anywhere]">{item.text}</span>
+    </div>
+  )
+}
+
+function describeMemory(change: MemoryChange): string {
+  const where = change.target === 'user' ? 'about you' : 'notes'
+  if (change.action === 'add') return `Saved to memory (${where}): ${change.new}`
+  if (change.action === 'update') return `Updated memory (${where}): ${change.new} (was: ${change.old})`
+  return `Removed from memory (${where}): ${change.old}`
+}
+
+/** A change Jarvis made to its memory, with a way to take it back. */
+function MemoryNote({ change }: { change: MemoryChange }) {
+  const [undone, setUndone] = useState(Boolean(change.undone))
+  const [busy, setBusy] = useState(false)
+  const undo = async () => {
+    setBusy(true)
+    try {
+      await api.undoMemoryChange(change.id)
+      setUndone(true)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex items-start gap-2 text-[13.5px] text-muted">
+      <BookmarkCheck size={14} className="mt-[3px] shrink-0" aria-hidden />
+      <span className={clsx('[overflow-wrap:anywhere]', undone && 'line-through')}>
+        {describeMemory(change)}{change.source === 'review' && ' (from the memory review)'}
+      </span>
+      {undone ? <span className="shrink-0">Undone</span> : (
+        <button type="button" className="shrink-0 rounded px-1 underline hover:text-ink" disabled={busy} onClick={undo}>Undo</button>
+      )}
     </div>
   )
 }
@@ -294,7 +330,7 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage, retryId, fi
   const tokens = entry.usage ? entry.usage.input + entry.usage.output + entry.usage.cache_read + entry.usage.cache_write : 0
   const lastItem = entry.items[entry.items.length - 1]
   const waitingForModel = running && (!lastItem || (lastItem.kind === 'tool' && (lastItem.status === 'ok' || lastItem.status === 'error'))
-    || lastItem.kind === 'notice' || (lastItem.kind === 'question' && lastItem.done))
+    || lastItem.kind === 'notice' || lastItem.kind === 'memory' || (lastItem.kind === 'question' && lastItem.done))
   return (
     <div ref={box} className="group/turn">
       <div className="space-y-2.5">
@@ -308,9 +344,11 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage, retryId, fi
             : item.kind === 'thinking' ? <Thinking key={item.id} item={item} />
               : item.kind === 'tool' ? (item.name === ASK_USER ? null
                 : item.name === 'todo' ? <div key={item.id} className="text-[13px] text-muted">Updated the task list</div>
+                  : item.name === 'memory' && item.status === 'ok' ? null // the memory note below says what changed
                   : <ToolCard key={item.id} tool={item} />)
                 : item.kind === 'question' ? <Question key={item.id} item={item} />
-                  : <Notice key={item.id} item={item} />)}
+                  : item.kind === 'memory' ? <MemoryNote key={item.id} change={item.change} />
+                    : <Notice key={item.id} item={item} />)}
         {waitingForModel && (
           <div className="flex items-center gap-2 text-[13.5px] text-muted" role="status">
             <span className="pulse h-1.5 w-1.5 rounded-full bg-accent" aria-hidden /> {entry.items.length ? 'Working' : 'Starting'}

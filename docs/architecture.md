@@ -38,7 +38,7 @@ When a chat has a goal, the agent checks the goal after the model stops. If the 
 
 ## Events
 
-Every interface renders the same events: `turn.start`, `turn.route`, `text.delta`, `thinking.delta`, `tool.start`, `tool.input.delta`, `tool.call`, `tool.output.delta`, `tool.result`, `approval.request`, `approval.resolved`, `question.request`, `question.resolved`, `turn.steer`, `todos`, `goal`, `limits`, `usage`, `notice`, `session.title` and `turn.end`.
+Every interface renders the same events: `turn.start`, `turn.route`, `text.delta`, `thinking.delta`, `tool.start`, `tool.input.delta`, `tool.call`, `tool.output.delta`, `tool.result`, `approval.request`, `approval.resolved`, `question.request`, `question.resolved`, `turn.steer`, `todos`, `goal`, `limits`, `usage`, `notice`, `memory`, `session.title` and `turn.end`. A `memory` event can come after `turn.end`, from the memory review; the event stream ends after it.
 
 A new kind of output is a new event, never a special case in one UI. The stream events of a provider are defined in `jarvis/llm/types.py`.
 
@@ -102,7 +102,7 @@ Usage events carry the context size. Two things keep a small context window usef
 
 ## Memory, skills and the knowledge base
 
-`jarvis/runtime/memory.py` keeps the two memory files, the skills and the saved workflows as plain files. `jarvis/knowledge/` extracts text from documents, splits it into chunks and searches it in SQLite by keyword, and by meaning when an embedding model is set.
+`jarvis/runtime/memory.py` keeps the two memory files, the skills and the saved workflows as plain files. Every change to a memory file through `Memory` goes into a journal (`memory/changes.jsonl`) with its source (`chat`, `review` or `user`) and its chat, and `Memory.undo()` takes one back. The `memory` tool has the `edit` risk, so `decide()` treats it as a file edit. `Agent.review_memory()` asks the fast model (or the chat model) for changes, every `memory.review_every` user messages after `turn.end` and before a compaction, and `apply_review()` makes only adds and updates. A running turn listens to the journal and emits a `memory` event for each change of its chat; the changes are also stored in the assistant message's `meta.memory`. A chat takes its memory text once (`memory_prompt` in the session state) and keeps it until a compaction, so the system prompt prefix stays the same. See [Memory](memory.md). `jarvis/knowledge/` extracts text from documents, splits it into chunks and searches it in SQLite by keyword, and by meaning when an embedding model is set.
 
 Jarvis comes with skills of its own in `config/skills/`. Google Calendar is one of them (`config/skills/google-calendar/`), and it has no Python module. The skill tells the model how to use Google's `gwscli` tool through the shell. `is_read_only_command()` in `jarvis/runtime/agent.py` knows which `gwscli` calendar commands only read, so those run without a question, and `jarvis calendar` in `jarvis/cli.py` helps with the sign-in.
 
