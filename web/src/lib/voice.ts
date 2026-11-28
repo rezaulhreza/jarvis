@@ -460,8 +460,14 @@ export async function listen(heard = false): Promise<void> {
   // Do not cut it off: talking over it interrupts it through the barge-in check instead.
   if (state.handsFree && !heard && (speaker.active || state.sentence)) return
   if (!capabilities?.stt) {
-    await explainNoSpeechToText()
-    return
+    await actions.refresh() // the voice may have finished downloading since the page asked
+    capabilities = getState().app?.capabilities ?? capabilities
+    if (!capabilities?.stt) {
+      await explainNoSpeechToText()
+      return
+    }
+    const now = state.phase as Phase // it may have changed while the page asked
+    if (now === 'listening' || now === 'transcribing') return // a second press got here first
   }
   speaker.stop()
   set({ error: null, interim: '', said: '', pending: '', heard, speakingKey: null })

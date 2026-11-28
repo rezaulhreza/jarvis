@@ -50,7 +50,7 @@ pdf = ["pypdf>=4.0"]
 search = ["ddgs>=7.0"]
 # The built-in voice: speech-to-text and text-to-speech on the CPU (sherpa-onnx), reading browser and
 # Telegram recordings (PyAV, which ships its own decoders), and the microphone and speakers in the terminal.
-# The models are downloaded by `jarvis voice setup`, not installed by pip.
+# The models are not installed by pip: Jarvis downloads them when it first starts, or with `jarvis voice setup`.
 voice = ["sherpa-onnx>=2.0.3", "numpy>=1.24", "av>=12.0", "miniaudio>=1.59"]
 all = ["jarvis-ai-assistant[anthropic,claude,connectors,desktop,pdf,search,voice]"]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "ruff>=0.6", "pillow>=10.0"]

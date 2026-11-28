@@ -27,6 +27,10 @@ $venv = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 Invoke-Checked $venv -m pip install --quiet --upgrade pip
 Invoke-Checked $venv -m pip install --quiet -e ".[all]"
 
+# Set JARVIS_NO_VOICE_DOWNLOAD=1 to leave the voice out. A download that stops continues when Jarvis starts.
+& (Join-Path $PSScriptRoot ".venv\Scripts\jarvis.exe") voice setup --auto
+if ($LASTEXITCODE -ne 0) { Write-Host "The voice is not ready. Jarvis tries the download again when you start it." }
+
 if (Get-Command npm.cmd -ErrorAction SilentlyContinue) {
     Push-Location web
     try {

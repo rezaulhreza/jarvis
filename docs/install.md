@@ -22,7 +22,7 @@ cd jarvis
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-The script makes a virtual environment in the `.venv` folder, installs Jarvis with every extra in `all`, and builds the web UI.
+The script makes a virtual environment in the `.venv` folder, installs Jarvis with every extra in `all`, downloads the built-in [voice](voice.md), and builds the web UI. To leave the voice out, set `JARVIS_NO_VOICE_DOWNLOAD=1` first.
 
 ## By hand
 
@@ -56,9 +56,9 @@ For example, `pip install -e ".[all,computer]"`.
 `jarvis app` opens Jarvis in its own window from a terminal. To build an app for macOS, Windows or Linux:
 
 ```bash
-pip install -e ".[anthropic,connectors,desktop,pdf,search]" pyinstaller pillow
+pip install -e ".[anthropic,connectors,desktop,pdf,search,voice]" pyinstaller pillow
 (cd web && npm ci && npm run build)
 pyinstaller packaging/jarvis.spec --noconfirm
 ```
 
-The app is in `dist/Jarvis.app` on macOS and in `dist/Jarvis/` elsewhere. The `Desktop app` workflow on GitHub builds all three when you push a version tag. These builds are not signed.
+The app is in `dist/Jarvis.app` on macOS and in `dist/Jarvis/` elsewhere. It downloads the voice the first time you open it. The `Desktop app` workflow on GitHub builds all three when you push a version tag. These builds are not signed.

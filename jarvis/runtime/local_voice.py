@@ -3,7 +3,9 @@
 ``jarvis voice setup`` downloads two small models into ``<data dir>/voice/``:
 Moonshine base for speech-to-text (English, MIT licence) and Kyutai's Pocket TTS
 for speech (CC-BY-4.0), with a few voices from Kyutai's voice set. sherpa-onnx
-runs both on the CPU. The engines load on first use and stay in memory.
+runs both on the CPU. The engines load on first use and stay in memory until
+``unload``. The first start of the terminal UI, the web UI or the desktop app also
+downloads the models, in the background (``autostart``).
 
 The ``voice`` extra brings sherpa-onnx and numpy (the engines), PyAV (reads the
 WebM and Ogg recordings that browsers and Telegram send) and miniaudio (the
@@ -14,6 +16,8 @@ core until voice is used.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import gc
 import hashlib
 import importlib.util
 import io
@@ -26,6 +30,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import uuid
 import wave
 from array import array
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
@@ -39,12 +44,23 @@ STT_RATE = 16000  # what Moonshine expects
 TTS_RATE = 24000  # what Pocket TTS produces
 INSTALL_HINT = "Run: jarvis voice setup"
 EXTRA_HINT = "Install it with: pip install 'jarvis-ai-assistant[voice]'"
+OFF_MESSAGE = "The built-in voice is off. Run: jarvis voice enable"
+BUSY_MESSAGE = "Another Jarvis is already downloading the voice. Wait for it to finish."
+SKIP_VARIABLE = "JARVIS_NO_VOICE_DOWNLOAD"  # set it to stop the automatic download, whatever the settings say
+WATCH_SECONDS = 2.0  # how often a loaded engine looks for an unload request from another process
 _RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 _VOICES = "https://huggingface.co/kyutai/tts-voices/resolve/323332d33f997de8394f24a193e1a76df720e01a"
 
 
 class VoiceError(Exception):
     """A plain sentence for the user that says what went wrong and what to do."""
+
+
+class Cancelled(VoiceError):
+    """The download was stopped on purpose. What has arrived stays on disk for the next try."""
+
+    def __init__(self) -> None:
+        super().__init__("The download was stopped.")
 
 
 @dataclass(frozen=True)
@@ -126,8 +142,13 @@ def installed(what: str) -> bool:
 
 
 def ready(what: str) -> bool:
-    """The built-in ``stt`` or ``tts`` can run now: the libraries and the model files are there."""
-    return engine_installed() and installed(what)
+    """The built-in ``stt`` or ``tts`` can run now: it is on, and the libraries and the model files are there."""
+    return not is_disabled() and engine_installed() and installed(what)
+
+
+def require_engine() -> None:
+    if not engine_installed():
+        raise VoiceError(f"The built-in voice needs the voice extra first. {EXTRA_HINT}")
 
 
 def voices() -> list[str]:
@@ -144,6 +165,12 @@ def pick_voice(name: Any) -> str:
 
 def not_ready_message(what: str) -> str:
     job = "Speech-to-text" if what == "stt" else "Text-to-speech"
+    if is_disabled():
+        return OFF_MESSAGE
+    if not installed(what) and (background.active() or locked()):
+        done, total = _downloaded(background.received()), download_size(catalog())
+        return (f"{job} on this computer is not ready yet. The voice is downloading "
+                f"({done * 100 // max(1, total)}%). Try again when it ends.")
     if not installed(what):
         return f"{job} on this computer is not set up yet. {INSTALL_HINT}"
     return f"{job} on this computer needs the voice extra. {EXTRA_HINT}"
@@ -155,57 +182,155 @@ def not_ready_message(what: str) -> str:
 Progress = Callable[[Download, int], None]  # (item, bytes so far)
 
 
-def download(items: Iterable[Download] | None = None, progress: Progress | None = None, client: Any = None) -> list[Path]:
-    """Download, check and unpack each item. A file whose checksum does not match is deleted."""
+def _lock_file(handle: Any) -> None:
+    """Take the lock on an open file without waiting. Raises OSError when someone else has it."""
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@contextlib.contextmanager
+def download_lock(wait: float = 0.5):
+    """Held while the model files change, so two Jarvis processes never write them at once."""
+    data_dir().mkdir(parents=True, exist_ok=True)
+    with open(data_dir() / "voice.lock", "a+") as handle:  # outside the voice folder, which re-install deletes
+        end = time.monotonic() + wait
+        while True:
+            try:
+                _lock_file(handle)
+                break
+            except OSError:
+                if time.monotonic() >= end:
+                    raise VoiceError(BUSY_MESSAGE) from None
+                time.sleep(0.05)
+        yield  # closing the file releases the lock, also when the process dies
+
+
+def locked() -> bool:
+    """True while this or another process downloads or deletes the model files."""
+    if not (data_dir() / "voice.lock").exists():
+        return False
+    try:
+        with download_lock(wait=0):
+            return False
+    except VoiceError:
+        return True
+
+
+def partial_path(item: Download) -> Path:
+    """Where the bytes of an unfinished download wait for the next try."""
+    return root() / f".partial-{item.sha256[:16]}"
+
+
+def partial_size(item: Download) -> int:
+    try:
+        return partial_path(item).stat().st_size
+    except OSError:
+        return 0
+
+
+def download(items: Iterable[Download] | None = None, progress: Progress | None = None, client: Any = None,
+             cancel: threading.Event | None = None) -> list[Path]:
+    """Download, check and unpack each item. A file whose checksum does not match is deleted.
+
+    A download that stops (no network, ``cancel``, a closed program) continues where it stopped.
+    """
     import httpx
 
     folder = root()
-    folder.mkdir(parents=True, exist_ok=True)
-    own = client is None
-    client = client or httpx.Client(timeout=httpx.Timeout(60, connect=15), follow_redirects=True)
-    done: list[Path] = []
-    try:
-        for item in list(items if items is not None else missing()):
-            done.append(_fetch(client, item, folder, progress))
-    finally:
-        if own:
-            client.close()
-    _write_manifest(folder)
+    with download_lock():
+        folder.mkdir(parents=True, exist_ok=True)
+        for leftover in folder.glob(".unpack-*"):
+            shutil.rmtree(leftover, ignore_errors=True)
+        own = client is None
+        client = client or httpx.Client(timeout=httpx.Timeout(60, connect=15), follow_redirects=True)
+        done: list[Path] = []
+        try:
+            for item in list(items if items is not None else missing()):
+                done.append(_fetch(client, item, folder, progress, cancel))
+        finally:
+            if own:
+                client.close()
+        _write_manifest(folder)
     return done
 
 
-def _fetch(client: Any, item: Download, folder: Path, progress: Progress | None) -> Path:
+def _fetch(client: Any, item: Download, folder: Path, progress: Progress | None,
+           cancel: threading.Event | None = None) -> Path:
     import httpx
 
     target = folder / item.target
     target.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(dir=folder, prefix=".download-")
-    temp = Path(temp_name)
-    digest, received = hashlib.sha256(), 0
+    partial = partial_path(item)
     try:
-        with os.fdopen(handle, "wb") as out:
-            with client.stream("GET", item.url) as response:
-                if response.status_code >= 400:
-                    raise VoiceError(f"The download of {item.label} failed ({response.status_code}). "
-                                     "Try again later, or check your connection.")
-                for chunk in response.iter_bytes(1 << 20):
+        digest = _receive(client, item, partial, progress, cancel)
+        if digest != item.sha256:
+            partial.unlink(missing_ok=True)
+            raise VoiceError(f"The download of {item.label} does not match its checksum, so Jarvis deleted it. "
+                             "Try again. If it fails again, the file changed at its source and Jarvis needs an update.")
+        if item.archive:
+            try:
+                _unpack(partial, target, item.keep)
+            finally:
+                partial.unlink(missing_ok=True)
+        else:
+            partial.replace(target)
+    except httpx.HTTPError as exc:
+        raise VoiceError(f"The download of {item.label} failed: {exc.__class__.__name__}. Check your connection. "
+                         "The next try continues where this one stopped.") from exc
+    except OSError as exc:
+        raise VoiceError(f"Jarvis cannot save {item.label}: {exc.strerror or exc}. Check the free disk space.") from exc
+    return target
+
+
+def _receive(client: Any, item: Download, partial: Path, progress: Progress | None,
+             cancel: threading.Event | None) -> str:
+    """Put the whole file in ``partial``, asking only for what is not there yet. Returns its checksum."""
+    for _ in range(2):  # a second round when the server cannot continue the partial file
+        if partial_size(item) > item.size:
+            partial.unlink()
+        digest, received = hashlib.sha256(), 0
+        if partial.exists():
+            with open(partial, "rb") as existing:
+                while chunk := existing.read(1 << 20):
+                    digest.update(chunk)
+                    received += len(chunk)
+        if received and received == item.size:
+            if progress:
+                progress(item, received)
+            return digest.hexdigest()
+        headers = {"Accept-Encoding": "identity"}  # byte positions must be those of the file itself
+        if received:
+            headers["Range"] = f"bytes={received}-"
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        with client.stream("GET", item.url, headers=headers) as response:
+            if response.status_code == 416 and received:
+                partial.unlink()
+                continue
+            if response.status_code >= 400:
+                raise VoiceError(f"The download of {item.label} failed ({response.status_code}). "
+                                 "Try again later, or check your connection.")
+            if received and response.status_code != 206:  # the server sends the whole file again
+                digest, received = hashlib.sha256(), 0
+            with open(partial, "ab" if received else "wb") as out:
+                # Unsized chunks arrive as the network delivers them, so every byte is kept when the line drops.
+                for chunk in response.iter_bytes():
+                    if cancel is not None and cancel.is_set():
+                        raise Cancelled()
                     out.write(chunk)
                     digest.update(chunk)
                     received += len(chunk)
                     if progress:
                         progress(item, received)
-        if digest.hexdigest() != item.sha256:
-            raise VoiceError(f"The download of {item.label} does not match its checksum, so Jarvis deleted it. "
-                             "Try again. If it fails again, the file changed at its source and Jarvis needs an update.")
-        if item.archive:
-            _unpack(temp, target, item.keep)
-        else:
-            temp.replace(target)
-    except httpx.HTTPError as exc:
-        raise VoiceError(f"The download of {item.label} failed: {exc.__class__.__name__}. Check your connection.") from exc
-    finally:
-        temp.unlink(missing_ok=True)
-    return target
+        return digest.hexdigest()
+    raise VoiceError(f"The download of {item.label} failed. Try again later.")
 
 
 def _unpack(archive: Path, target: Path, keep: tuple[str, ...]) -> None:
@@ -245,6 +370,196 @@ def download_size(items: Iterable[Download]) -> int:
 def disk_size() -> int:
     folder = root()
     return sum(path.stat().st_size for path in folder.rglob("*") if path.is_file()) if folder.exists() else 0
+
+
+# --- the background download ---------------------------------------------------------
+
+
+def _downloaded(received: dict[str, int]) -> int:
+    """How many of the catalogue's bytes are here: finished files, and the part of the others that arrived."""
+    return sum(item.size if _present(item) else min(item.size, received.get(item.target, partial_size(item)))
+               for item in catalog())
+
+
+class BackgroundDownload:
+    """The download of the missing models on a thread of its own, one at a time."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._cancel = threading.Event()
+        self._running = False
+        self._received: dict[str, int] = {}
+        self.item: str | None = None
+        self.error = ""
+
+    def active(self) -> bool:
+        return self._running
+
+    def received(self) -> dict[str, int]:
+        return dict(self._received)
+
+    def start(self, on_event: Callable[[dict[str, Any]], None] | None = None) -> bool:
+        """Start it unless it runs already or nothing is missing. ``on_event`` gets ``status()`` as it changes."""
+        with self._guard:
+            if self._running or not missing():
+                return False
+            self._running, self._received, self.item, self.error = True, {}, None, ""
+            self._cancel = threading.Event()
+            self._thread = threading.Thread(target=self._run, args=(self._cancel, on_event),
+                                            name="jarvis-voice-download", daemon=True)
+            self._thread.start()
+            return True
+
+    def _run(self, cancel: threading.Event, on_event: Callable[[dict[str, Any]], None] | None) -> None:
+        told = [0.0]
+
+        def tell() -> None:
+            told[0] = time.monotonic()
+            if on_event:
+                with contextlib.suppress(Exception):  # a message that cannot be shown must not stop the download
+                    on_event(status())
+
+        def progress(item: Download, done: int) -> None:
+            self._received[item.target], self.item = done, item.label
+            if time.monotonic() - told[0] >= 0.5:  # bytes arrive far more often than a screen needs
+                tell()
+
+        try:
+            download(None, progress, cancel=cancel)
+        except Cancelled:
+            pass
+        except VoiceError as exc:
+            self.error = str(exc)
+        except Exception as exc:  # noqa: BLE001 - shown to the user, who can start it again
+            self.error = f"The download failed: {exc.__class__.__name__}: {exc}"
+        finally:
+            self._running = False
+        tell()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """True when no download runs any more."""
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
+
+    def reset(self) -> None:
+        """Forget the last error."""
+        self.error, self.item, self._received = "", None, {}
+
+
+background = BackgroundDownload()
+
+
+def _off(value: Any) -> bool:
+    return value is False or str(value).strip().lower() in ("false", "no", "off", "0")
+
+
+def wants_auto_download(section: dict[str, Any]) -> bool:
+    """True when Jarvis should fetch the models by itself. ``section`` is the ``voice`` settings section."""
+    if os.environ.get(SKIP_VARIABLE) or _off(section.get("auto_download", True)) or is_disabled():
+        return False
+    # With a speech server for both jobs, the built-in voice would never be used.
+    if all(section.get(what) not in (None, "", "local") for what in ("stt", "tts")):
+        return False
+    return engine_installed() and bool(missing()) and not locked()  # another Jarvis may be downloading it
+
+
+def autostart(section: dict[str, Any], on_event: Callable[[dict[str, Any]], None] | None = None) -> bool:
+    """Start the background download on a first run, or continue one that stopped. True when it started."""
+    return wants_auto_download(section) and background.start(on_event)
+
+
+# --- unload, disable, re-install ----------------------------------------------------
+
+
+def _off_marker() -> Path:
+    """A file, not a setting: every running Jarvis sees it at once, and re-install leaves it alone."""
+    return data_dir() / "voice.disabled"
+
+
+def is_disabled() -> bool:
+    return _off_marker().exists()
+
+
+def disable() -> None:
+    """Turn the built-in voice off: stop a download, free the models and load nothing until ``enable``."""
+    data_dir().mkdir(parents=True, exist_ok=True)
+    _off_marker().write_text("The built-in voice is off. Turn it on with: jarvis voice enable\n")
+    background.cancel()
+    unload()
+
+
+def enable() -> None:
+    _off_marker().unlink(missing_ok=True)
+
+
+def _unload_request() -> str:
+    try:
+        return (data_dir() / "voice.unload").read_text()
+    except OSError:
+        return ""
+
+
+def request_unload() -> None:
+    """Ask every running Jarvis to free the voice models. Each loaded engine watches for this."""
+    data_dir().mkdir(parents=True, exist_ok=True)
+    (data_dir() / "voice.unload").write_text(uuid.uuid4().hex)
+
+
+def loaded() -> list[str]:
+    """Which jobs (``stt``, ``tts``) have their model in the memory of this process."""
+    current = _engine
+    return current.loaded() if isinstance(current, SherpaEngine) else []
+
+
+def unload() -> bool:
+    """Free the models now; the next use loads them again. True when this process had one loaded."""
+    request_unload()
+    current = _engine
+    return current.unload() if isinstance(current, SherpaEngine) else False
+
+
+def remove_models() -> None:
+    """Stop a download, free the models and delete every downloaded file."""
+    background.cancel()
+    background.wait(10)
+    with download_lock():
+        unload()
+        if root().exists():
+            shutil.rmtree(root())
+    background.reset()
+
+
+def status(section: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What the settings screen and ``jarvis voice status`` show.
+
+    ``state`` is one of off, no_extra, downloading, failed, not_installed, loaded or installed.
+    """
+    section = section or {}
+    extra, absent, memory = engine_installed(), missing(), loaded()
+    downloading = background.active() or locked()
+    if is_disabled():
+        state = "off"
+    elif not extra:
+        state = "no_extra"
+    elif downloading:
+        state = "downloading"
+    elif absent:
+        state = "failed" if background.error else "not_installed"
+    else:
+        state = "loaded" if memory else "installed"
+    return {"state": state, "enabled": not is_disabled(), "engine_installed": extra, "installed": not absent,
+            "loaded": memory, "disk_bytes": disk_size(), "download_bytes": download_size(absent),
+            "folder": str(root()), "auto_download": not _off(section.get("auto_download", True)),
+            "download": {"item": background.item, "done": _downloaded(background.received()),
+                         "total": download_size(catalog())},
+            "error": background.error if absent else ""}
 
 
 # --- audio formats ----------------------------------------------------------------
@@ -389,6 +704,48 @@ class SherpaEngine:
         self._stt: Any = None
         self._tts: Any = None
         self._voices: dict[str, list[float]] = {}
+        self._watcher: threading.Thread | None = None
+
+    def loaded(self) -> list[str]:
+        return [what for what, model in (("stt", self._stt), ("tts", self._tts)) if model is not None]
+
+    def _drop(self) -> bool:
+        had = bool(self.loaded())
+        self._stt = self._tts = None
+        self._voices = {}
+        if had:
+            gc.collect()  # the models are native memory, freed when the last reference goes
+        return had
+
+    def unload(self) -> bool:
+        """Free the models. Waits for speech that is being made. True when something was loaded."""
+        with self._lock:
+            return self._drop()
+
+    def _watch(self) -> None:
+        """While a model is loaded, honour ``request_unload`` from another process. Call with the lock held."""
+        if self._watcher is None:
+            self._watcher = threading.Thread(target=self._watch_requests, args=(_unload_request(),),
+                                             name="jarvis-voice-watch", daemon=True)
+            self._watcher.start()
+
+    def _watch_requests(self, seen: str) -> None:
+        while True:
+            time.sleep(WATCH_SECONDS)
+            asked = _unload_request() != seen
+            if not asked and self.loaded():
+                continue
+            with self._lock:
+                if asked:
+                    self._drop()
+                elif self.loaded():
+                    continue
+                self._watcher = None
+                return
+
+    def _check_on(self) -> None:
+        if is_disabled():
+            raise VoiceError(OFF_MESSAGE)
 
     def _imports(self) -> tuple[Any, Any]:
         try:
@@ -399,6 +756,7 @@ class SherpaEngine:
         return numpy, sherpa_onnx
 
     def load_stt(self) -> Any:
+        self._check_on()
         with self._lock:
             if self._stt is None:
                 if not _present(STT):
@@ -408,9 +766,11 @@ class SherpaEngine:
                 self._stt = sherpa.OfflineRecognizer.from_moonshine_v2(
                     encoder=str(path / "encoder_model.ort"), decoder=str(path / "decoder_model_merged.ort"),
                     tokens=str(path / "tokens.txt"), num_threads=self.threads)
+                self._watch()
             return self._stt
 
     def load_tts(self) -> Any:
+        self._check_on()
         with self._lock:
             if self._tts is None:
                 if not _present(TTS):
@@ -423,6 +783,7 @@ class SherpaEngine:
                     text_conditioner=str(path / "text_conditioner.onnx"), vocab_json=str(path / "vocab.json"),
                     token_scores_json=str(path / "token_scores.json")), num_threads=self.threads)
                 self._tts = sherpa.OfflineTts(sherpa.OfflineTtsConfig(model=model, max_num_sentences=1))
+                self._watch()
             return self._tts
 
     def _mono(self, pcm: bytes, rate: int, channels: int, target: int) -> Any:
@@ -451,14 +812,15 @@ class SherpaEngine:
         return " ".join(word for word in words if word).strip()
 
     def _voice(self, name: str) -> list[float]:
-        if name not in self._voices:
+        voices = self._voices  # an unload swaps the dictionary, so keep hold of this one
+        if name not in voices:
             path = self.folder / VOICES[name].target
             if not path.is_file():
                 raise VoiceError(f"The voice {name} is not installed. {INSTALL_HINT}")
             with wave.open(str(path)) as reader:
                 pcm, rate, channels = reader.readframes(reader.getnframes()), reader.getframerate(), reader.getnchannels()
-            self._voices[name] = self._mono(pcm, rate, channels, TTS_RATE).tolist()
-        return self._voices[name]
+            voices[name] = self._mono(pcm, rate, channels, TTS_RATE).tolist()
+        return voices[name]
 
     def speak_pcm(self, text: str, voice: str, emit: Callable[[bytes], bool]) -> None:
         numpy, sherpa = self._imports()
@@ -791,7 +1153,9 @@ class SpokenAnswers:
         self.player.close()
 
 
-__all__ = ["DEFAULT_VOICE", "INSTALL_HINT", "STT", "TTS", "VOICES", "Download", "Engine", "Player", "Recorder",
-           "Sentences", "SherpaEngine", "SpokenAnswers", "VoiceError", "catalog", "decode", "download", "engine",
-           "engine_installed", "finish_wav", "installed", "missing", "pick_voice", "ready", "selftest", "set_engine",
-           "speak", "speakable", "to_pcm", "transcribe", "voices", "wav_bytes", "wav_header"]
+__all__ = ["DEFAULT_VOICE", "INSTALL_HINT", "OFF_MESSAGE", "STT", "TTS", "VOICES", "BackgroundDownload", "Cancelled",
+           "Download", "Engine", "Player", "Recorder", "Sentences", "SherpaEngine", "SpokenAnswers", "VoiceError",
+           "autostart", "background", "catalog", "decode", "disable", "download", "enable", "engine",
+           "engine_installed", "finish_wav", "installed", "is_disabled", "loaded", "missing", "pick_voice", "ready",
+           "remove_models", "request_unload", "require_engine", "selftest", "set_engine", "speak", "speakable",
+           "status", "to_pcm", "transcribe", "unload", "voices", "wants_auto_download", "wav_bytes", "wav_header"]

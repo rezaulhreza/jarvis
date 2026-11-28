@@ -43,6 +43,13 @@ def voice_engine(registry: Registry, what: str) -> str | None:
     return "local" if local_voice.ready(what) else None
 
 
+def _nothing_set_up(what: str, otherwise: str) -> str:
+    """Why nothing does ``stt`` or ``tts``. The built-in voice may be off, or still downloading."""
+    if local_voice.is_disabled() or local_voice.background.active() or local_voice.locked():
+        return local_voice.not_ready_message(what)
+    return otherwise
+
+
 def speech_type(registry: Registry) -> str:
     """The content type of what ``speak`` yields."""
     return "audio/wav" if voice_engine(registry, "tts") == "local" else "audio/mpeg"
@@ -65,7 +72,7 @@ def _fail(what: str, response: httpx.Response) -> MediaError:
 async def transcribe(registry: Registry, audio: bytes, filename: str, mime: str, language: str | None = None) -> str:
     engine = voice_engine(registry, "stt")
     if engine is None:
-        raise MediaError(NO_STT)
+        raise MediaError(_nothing_set_up("stt", NO_STT))
     if engine == "local":
         if not local_voice.ready("stt"):
             raise MediaError(local_voice.not_ready_message("stt"))
@@ -101,7 +108,7 @@ async def speak(registry: Registry, text: str, voice: str | None = None) -> Asyn
     settings = registry.settings.section("voice")
     engine = voice_engine(registry, "tts")
     if engine is None:
-        raise MediaError(NO_TTS)
+        raise MediaError(_nothing_set_up("tts", NO_TTS))
     if engine == "local":
         if not local_voice.ready("tts"):
             raise MediaError(local_voice.not_ready_message("tts"))

@@ -70,7 +70,10 @@ def main(ctx, model, mode, effort, resume_last, session_id, prompt, folder):
     if resume_last:
         session_id = _last_session(services, cwd)
     from .tui.app import JarvisApp
-    JarvisApp(services, cwd=cwd, session_id=session_id, overrides=overrides).run()
+    app = JarvisApp(services, cwd=cwd, session_id=session_id, overrides=overrides)
+    from .runtime import local_voice
+    local_voice.autostart(services.settings.section("voice"), _voice_notices(app))
+    app.run()
     _run(services.aclose())
 
 
@@ -82,6 +85,48 @@ def main(ctx, model, mode, effort, resume_last, session_id, prompt, folder):
 def chat(message, model, mode, effort):
     """Answer one message and exit. The answer streams to stdout."""
     sys.exit(_run(_once(" ".join(message), model, mode, effort)))
+
+
+def _voice_notices(app: Any):
+    """Tell the terminal UI when the first-run voice download starts and ends."""
+    said: set[str] = set()
+
+    def tell(info: dict[str, Any]) -> None:
+        if info["state"] == "downloading":
+            key, text = "start", (f"Downloading the built-in voice ({info['download_bytes'] / 1_000_000:.0f} MB) in the "
+                                  "background. To see progress, run: jarvis voice status. To stop it: jarvis voice disable")
+        elif info["state"] == "failed":
+            key, text = "failed", f"{info['error']} Jarvis tries again at the next start."
+        elif info["installed"]:
+            key, text = "done", "The built-in voice is ready."
+        else:
+            return
+        if key not in said:
+            app.call_from_thread(app.notify, text, timeout=12, markup=False)  # raises until the app runs
+            said.add(key)
+
+    return tell
+
+
+def _download_voice_in_the_background() -> None:
+    """On a first run of the web UI, fetch the voice while the server runs, and say how it goes."""
+    from .runtime import local_voice
+
+    said: set[str] = set()
+
+    def tell(info: dict[str, Any]) -> None:
+        if info["state"] == "downloading":
+            quarter = info["download"]["done"] * 4 // max(1, info["download"]["total"])
+            key, text = str(quarter), f"Downloading the built-in voice: {quarter * 25}% done."
+        else:
+            key = info["state"]
+            text = info["error"] if key == "failed" else "The built-in voice is ready." if info["installed"] else ""
+        if text and key not in said:
+            said.add(key)
+            click.echo(text)
+
+    if local_voice.autostart(_services().settings.section("voice"), tell):
+        click.echo("Downloading the built-in voice in the background. To stop it: jarvis voice disable")
 
 
 async def _once(text: str, model: str | None, mode: str | None, effort: str | None) -> int:
@@ -151,6 +196,7 @@ def web(host, port, open_browser):
         import threading
         import webbrowser
         threading.Timer(0.8, webbrowser.open, [url]).start()
+    _download_voice_in_the_background()
     serve(host=host, port=port, cwd=os.getcwd())
 
 
@@ -961,13 +1007,31 @@ def _megabytes(size: int) -> str:
 
 @voice.command("setup")
 @click.option("-y", "--yes", is_flag=True, help="Download without asking first")
-def voice_setup(yes):
-    """Download the built-in voice and test it."""
+@click.option("--auto", is_flag=True, help="For the install scripts: do not ask, and skip a voice that is not wanted")
+def voice_setup(yes, auto):
+    """Download the built-in voice, turn it on and test it."""
     from .runtime import local_voice
 
-    if not local_voice.engine_installed():
-        raise click.ClickException("The built-in voice needs the voice extra first. "
-                                   "Install it with: pip install 'jarvis-ai-assistant[voice]'")
+    if auto:
+        if not local_voice.wants_auto_download(_services().settings.section("voice")):
+            click.echo("Skipped the voice download. It is installed already, turned off, or not wanted.")
+            return
+        yes = True
+
+    try:
+        local_voice.require_engine()
+    except local_voice.VoiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if local_voice.is_disabled():
+        local_voice.enable()
+        click.echo("The built-in voice was off. It is on now.")
+    _install_voice(yes)
+
+
+def _install_voice(yes: bool) -> None:
+    """Download what is missing, with a progress bar, then test the voice."""
+    from .runtime import local_voice
+
     todo = local_voice.missing()
     if todo:
         total = local_voice.download_size(todo)
@@ -1018,12 +1082,20 @@ def voice_status():
     from .runtime import local_voice, media
 
     services = _services()
-    if local_voice.missing():
+    info = local_voice.status(services.settings.section("voice"))
+    size = _megabytes(info["disk_bytes"])
+    if info["state"] == "off":
+        click.echo(f"The built-in voice is off. Its files take {size}. Turn it on with: jarvis voice enable")
+    elif info["state"] == "downloading":
+        done, total = info["download"]["done"], info["download"]["total"]
+        click.echo(f"The built-in voice is downloading: {_megabytes(done)} of {_megabytes(total)}.")
+    elif not info["installed"]:
         click.echo("The built-in voice is not installed. Run: jarvis voice setup")
+        if info["disk_bytes"]:
+            click.echo(f"An unfinished download takes {size}. The next download continues from there.")
     else:
-        click.echo(f"The built-in voice is installed in {local_voice.root()} "
-                   f"({_megabytes(local_voice.disk_size())}).")
-    if not local_voice.engine_installed():
+        click.echo(f"The built-in voice is installed in {info['folder']} ({size}).")
+    if not info["engine_installed"]:
         click.echo("The voice extra is not installed. Install it with: pip install 'jarvis-ai-assistant[voice]'")
     caps = media.capabilities(services.registry)
     section = services.settings.section("voice")
@@ -1040,6 +1112,54 @@ def voice_status():
         click.echo(f"{job} uses {where}.")
     if caps["tts_engine"] == "local" and caps["voices"]:
         click.echo(f"Jarvis speaks as {caps['voice']}. The other voices are {', '.join(v for v in caps['voices'] if v != caps['voice'])}.")
+
+
+@voice.command("unload")
+def voice_unload():
+    """Free the voice models from memory now. The next use loads them again."""
+    from .runtime import local_voice
+
+    local_voice.unload()
+    click.echo("Asked every running Jarvis to free the voice from memory. It loads again the next time you use it.")
+
+
+@voice.command("disable")
+def voice_disable():
+    """Turn the built-in voice off. Its files stay on disk."""
+    from .runtime import local_voice
+
+    local_voice.disable()
+    click.echo(f"The built-in voice is off. Its files take {_megabytes(local_voice.disk_size())} on disk. "
+               "Turn it on with: jarvis voice enable")
+
+
+@voice.command("enable")
+def voice_enable():
+    """Turn the built-in voice on again."""
+    from .runtime import local_voice
+
+    local_voice.enable()
+    click.echo("The built-in voice is on." + (" Download it with: jarvis voice setup" if local_voice.missing() else ""))
+
+
+@voice.command("reinstall")
+@click.option("-y", "--yes", is_flag=True, help="Do not ask first")
+def voice_reinstall(yes):
+    """Delete the voice files and download them again."""
+    from .runtime import local_voice
+
+    try:
+        local_voice.require_engine()  # before anything is deleted
+        question = (f"Delete {local_voice.root()} ({_megabytes(local_voice.disk_size())}) and download "
+                    f"{_megabytes(local_voice.download_size(local_voice.catalog()))} again?")
+        if not yes and not click.confirm(question, default=False):
+            click.echo("Nothing was deleted.")
+            return
+        local_voice.remove_models()
+    except local_voice.VoiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    local_voice.enable()
+    _install_voice(True)
 
 
 @voice.command("say")

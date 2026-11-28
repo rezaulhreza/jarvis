@@ -113,6 +113,23 @@ def _web_view_problem() -> str | None:
     return _web_view_help()
 
 
+def _download_voice(window: Any, title: str) -> None:
+    """On a first launch, download the built-in voice in the background. The window title shows the progress."""
+    from .runtime import local_voice
+    from .runtime.config import Settings
+
+    def show(info: dict[str, Any]) -> None:
+        if info["state"] == "downloading":
+            percent = info["download"]["done"] * 100 // max(1, info["download"]["total"])
+            window.set_title(f"{title} · Downloading voice {percent}%")
+        elif info["state"] == "failed":
+            window.set_title(f"{title} · Voice download failed, see Settings")
+        else:
+            window.set_title(title)
+
+    local_voice.autostart(Settings().section("voice"), show)
+
+
 def launch(port: int = 0, cwd: str | None = None) -> None:
     try:
         import webview
@@ -145,6 +162,7 @@ def launch(port: int = 0, cwd: str | None = None) -> None:
     api = WindowApi(_folder_dialog(webview))
     api._window = webview.create_window(f"Jarvis {__version__}", url, width=1240, height=820, min_size=(720, 520),
                                         text_select=True, js_api=api)
+    _download_voice(api._window, f"Jarvis {__version__}")
     try:
         webview.start()
     except webview.WebViewException as exc:  # the web view is there but pywebview could not load it

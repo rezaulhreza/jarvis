@@ -22,6 +22,10 @@ echo "Using $($PYTHON --version)"
 .venv/bin/python -m pip install --quiet --upgrade pip
 .venv/bin/python -m pip install --quiet -e ".[all]"
 
+# Set JARVIS_NO_VOICE_DOWNLOAD=1 to leave the voice out. A download that stops continues when Jarvis starts.
+.venv/bin/jarvis voice setup --auto ||
+  echo "The voice is not ready. Jarvis tries the download again when you start it." >&2
+
 if command -v npm >/dev/null 2>&1; then
   (cd web && npm install --silent && npm run build --silent)
 else
