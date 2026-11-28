@@ -1,3 +1,4 @@
+import { learnModelName } from './format'
 import type { AppState, Block, ChatSettings, FolderList, Limits, ModelRow, Project, ProviderRow, RewindResult, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
 
 export interface Skill { name: string; description: string; body: string; own: boolean }
@@ -57,21 +58,32 @@ function upload(file: File): RequestInit {
   return { method: 'POST', body: form }
 }
 
+/** Keep the model names an answer carries (see format.ts). */
+function named<T>(answer: Promise<T>, learn: (value: T) => void): Promise<T> {
+  return answer.then((value) => { learn(value); return value })
+}
+
+const learnRoute = (row: { provider?: string | null; model?: string | null; model_name?: string }) =>
+  learnModelName(row.provider, row.model, row.model_name)
+
 export const api = {
-  state: () => request<AppState>('/api/state'),
+  state: () => named(request<AppState>('/api/state'), (app) => learnRoute(app.chat)),
   usage: (refresh = false) => request<{ limits: Limits[]; totals: UsageTotal[] }>(`/api/usage${refresh ? '?refresh=1' : ''}`),
-  setChat: (fields: Partial<ChatSettings>) => request<ChatSettings>('/api/chat', json('PUT', fields)),
+  setChat: (fields: Partial<ChatSettings>) => named(request<ChatSettings>('/api/chat', json('PUT', fields)), learnRoute),
   setSection: (section: string, fields: Record<string, string | boolean | null>) =>
     request<Record<string, unknown>>(`/api/settings/${section}`, json('PUT', fields)),
   models: (provider: string) =>
-    request<{ models: ModelRow[]; default: string | null }>(`/api/providers/${encodeURIComponent(provider)}/models`),
+    named(request<{ models: ModelRow[]; default: string | null }>(`/api/providers/${encodeURIComponent(provider)}/models`),
+      ({ models }) => models.forEach((model) => learnModelName(provider, model.id, model.id === 'default' ? model.current : model.name))),
   setProvider: (id: string, fields: Record<string, string | boolean | null>) =>
     request<ProviderRow>(`/api/providers/${encodeURIComponent(id)}`, json('PUT', fields)),
   deleteProvider: (id: string) => request<{ ok: boolean }>(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   sessions: (query = '', project: string | null = null) =>
-    request<{ sessions: Session[] }>(`/api/sessions?q=${encodeURIComponent(query)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
-  session: (id: string) => request<{ session: Session; messages: StoredMessage[] }>(`/api/sessions/${id}`),
+    named(request<{ sessions: Session[] }>(`/api/sessions?q=${encodeURIComponent(query)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
+      ({ sessions }) => sessions.forEach(learnRoute)),
+  session: (id: string) => named(request<{ session: Session; messages: StoredMessage[] }>(`/api/sessions/${id}`),
+    ({ session }) => learnRoute(session)),
   renameSession: (id: string, title: string) => request<Session>(`/api/sessions/${id}`, json('PATCH', { title })),
   deleteSession: (id: string) => request<{ ok: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
   rewind: (id: string, messageId: number, restoreFiles: boolean) =>

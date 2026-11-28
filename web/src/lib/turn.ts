@@ -45,9 +45,11 @@ export function applyEvent(turn: AssistantEntry, event: ServerEvent): AssistantE
   switch (event.type) {
     case 'turn.start':
       // A replay starts here, so everything before it is dropped.
-      return { ...emptyTurn(turn.key), provider: event.provider as string, model: event.model as string }
+      return { ...emptyTurn(turn.key), provider: event.provider as string, model: event.model as string, modelName: event.model_name as string | undefined }
     case 'turn.route':
-      return { ...turn, provider: event.provider as string, model: event.model as string }
+      return { ...turn, provider: event.provider as string, model: event.model as string, modelName: event.model_name as string | undefined }
+    case 'turn.model': // the model the provider says is answering; the route stays as picked
+      return { ...turn, modelName: event.model_name as string }
     case 'text.delta': {
       const text = event.text as string
       if (last && last.kind === 'text') {
@@ -185,6 +187,7 @@ function assistantFromBlocks(message: StoredMessage): AssistantEntry {
     error: message.meta?.error ?? null,
     provider: message.meta?.provider,
     model: message.meta?.model,
+    modelName: message.meta?.model_name,
     usage: message.meta?.usage,
   }
 }

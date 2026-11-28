@@ -344,7 +344,7 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage, retryId, fi
               <Undo2 size={13} aria-hidden /> Undo changes
             </button>
           )}
-          <span className="ml-1 truncate">{[modelName(providers, entry.provider, entry.model), tokens > 0 ? `${compactNumber(tokens)} tokens` : ''].filter(Boolean).join(', ')}</span>
+          <span className="ml-1 truncate">{[entry.modelName ?? modelName(providers, entry.provider, entry.model), tokens > 0 ? `${compactNumber(tokens)} tokens` : ''].filter(Boolean).join(', ')}</span>
         </div>
       )}
       {asking && retryId !== undefined && (
