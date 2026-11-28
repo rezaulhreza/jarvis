@@ -16,7 +16,7 @@ Jarvis listens and speaks with a free built-in voice that runs on your computer.
 
 In the web UI, pictures from tools, such as screenshots, show in the chat. Click one to see it full size. You can also preview the files that a chat works with. The sidebar groups your chats by project, and the chats outside a project are under "This computer".
 
-Jarvis reads and changes your Google Calendar. See [Google Calendar](calendar.md). With the Telegram bot, you can use Jarvis from your phone. See [Telegram](telegram.md).
+Jarvis works with your Gmail, Calendar, Drive and other Google services. It reads without asking in `auto` mode, and it asks before it sends or changes anything. See [Google Workspace](google.md). With the Telegram bot, you can use Jarvis from your phone. See [Telegram](telegram.md).
 
 ## Wake word and camera
 
@@ -26,7 +26,7 @@ The camera button in the message box opens a small preview of your camera. Drag 
 
 It uses the tools of any MCP server that you connect.
 
-Jarvis keeps two Markdown notes up to date, one about you and one for itself, and it can search your earlier chats. `jarvis memory` shows the notes, and you can edit them.
+Jarvis keeps two Markdown notes up to date, one about you and one for itself, and it can search your earlier chats. Each change to the notes shows in the chat, and you can undo it there. `jarvis memory` shows the notes, and you can edit them. [Memory](memory.md) tells how it works and how to turn it off.
 
 After work with several steps, Jarvis can write the procedure down as a skill, and use it again when the same task comes back. You can install skills too.
 

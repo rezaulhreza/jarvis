@@ -1,6 +1,6 @@
 # Voice
 
-Jarvis can listen and speak without sending your voice anywhere. One command installs a small speech-to-text model and a natural-sounding voice on your computer. The web UI, the desktop app and the terminal use them, the Telegram bot understands voice messages with them, and all of it works offline.
+Jarvis can listen and speak without sending your voice anywhere. It downloads a small speech-to-text model and a natural-sounding voice to your computer. The web UI, the desktop app and the terminal use them, the Telegram bot understands voice messages with them, and all of it works offline.
 
 The built-in voice understands and speaks English. If you prefer a speech service, you can use one instead (see the last section).
 
@@ -12,19 +12,50 @@ The built-in voice understands and speaks English. If you prefer a speech servic
    pip install 'jarvis-ai-assistant[voice]'
    ```
 
-2. Download the voice:
+2. Start Jarvis. On the first start of the terminal UI, the web UI or the desktop app, the voice downloads in the background, and you can use Jarvis while it does. The install script downloads it during the install.
 
-   ```sh
-   jarvis voice setup
-   ```
+The download is about 215 MB, and the files take about 345 MB in the `voice` folder of your data folder (`~/.jarvis/voice`). Jarvis checks every file against a checksum. If the download stops, for example because you close Jarvis or lose your connection, the next one continues where it stopped.
 
-The set-up command shows each file and its size, and it downloads nothing until you say yes. The download is about 215 MB, and the files take about 345 MB in the `voice` folder of your data folder (`~/.jarvis/voice`). Jarvis checks every file against a checksum.
+You see the progress in the window title of the desktop app, in the terminal where `jarvis web` runs, under Voice and images in the settings, and with `jarvis voice status`.
 
-When the download ends, Jarvis says a test sentence, transcribes it, and shows you what it heard and how long each step took. After that, Jarvis uses the built-in voice everywhere. You do not need to change your settings.
+To download the voice yourself and test it, run:
+
+```sh
+jarvis voice setup
+```
+
+The set-up command shows each file and its size, and it asks before it downloads. When the download ends, Jarvis says a test sentence, transcribes it, and shows you what it heard and how long each step took.
+
+After the download, Jarvis uses the built-in voice everywhere. You do not need to change your settings.
+
+### Skip the download
+
+To stop Jarvis from downloading the voice by itself, set this in your settings file:
+
+```yaml
+voice:
+  auto_download: false
+```
+
+You can also set the `JARVIS_NO_VOICE_DOWNLOAD` environment variable to `1`, for example before you run the install script. Jarvis also skips the download when your settings send both speech-to-text and speech to a server.
 
 The voice loads the first time you use it and then stays ready. While it is loaded, it uses about 1 GB of memory.
 
 To see what is installed and what Jarvis uses for speech, run `jarvis voice status`.
+
+## Manage the voice
+
+Use these commands, or the buttons under Voice and images in the settings of the web UI:
+
+| Command | What it does |
+|---|---|
+| `jarvis voice status` | Shows the state of the voice and its size on disk |
+| `jarvis voice unload` | Frees the voice from memory now. It loads again the next time you use it |
+| `jarvis voice disable` | Turns the voice off. Jarvis does not load it or download it. The files stay on disk |
+| `jarvis voice enable` | Turns the voice on again |
+| `jarvis voice reinstall` | Deletes the voice files and downloads them again. It asks first |
+
+`unload` and `disable` also reach a Jarvis that is already running. It frees the voice within a few seconds.
 
 ## Hear the voice and pick one
 
@@ -63,7 +94,7 @@ The first time you dictate, your system may ask whether the terminal can use the
 
 ## The web UI and the desktop app
 
-The microphone button and voice mode use the built-in voice as soon as it is installed. Your browser asks once whether the page can use the microphone. Answers are spoken in the voice that you picked. If the built-in voice is not installed yet, the web UI tells you to run `jarvis voice setup`.
+The microphone button and voice mode use the built-in voice as soon as it is installed. Your browser asks once whether the page can use the microphone. Answers are spoken in the voice that you picked. If the built-in voice is not installed yet, you can download it under Voice and images in the settings.
 
 ## Use another speech service
 

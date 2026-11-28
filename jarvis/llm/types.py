@@ -28,6 +28,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from .names import model_name
+
 Block = dict[str, Any]
 Message = dict[str, Any]
 
@@ -99,6 +101,11 @@ def usage(input_tokens: int = 0, output_tokens: int = 0, cache_read: int = 0, ca
                            "cost_usd": cost_usd})
 
 
+def model(model_id: str, name: str = "") -> Event:
+    """The model that answers, as the provider reports it. ``name`` is the provider's own name for it, if any."""
+    return Event("model", {"id": model_id, "name": name})
+
+
 def notice(text: str, level: str = "info") -> Event:
     return Event("notice", {"level": level, "text": text})
 
@@ -111,6 +118,27 @@ def limits(windows: list[dict[str, Any]], plan: str | None = None) -> Event:
 def state(data: dict[str, Any]) -> Event:
     """Provider-private state to keep with the session (for example a remote session id)."""
     return Event("state", {"state": data})
+
+
+# --- events the agent adds ---------------------------------------------------
+# A sub-agent run inside a tool call (``delegate``): ``id`` is the tool call, ``run`` the run's number in it.
+
+def run_start(tool_id: str, run: int, label: str) -> Event:
+    return Event("run.start", {"id": tool_id, "run": run, "label": label})
+
+
+def run_step(tool_id: str, run: int, step_id: str, name: str, summary: str) -> Event:
+    """A tool call the run makes."""
+    return Event("run.step", {"id": tool_id, "run": run, "step": step_id, "name": name, "summary": summary})
+
+
+def run_step_result(tool_id: str, run: int, step_id: str, output: str, is_error: bool) -> Event:
+    return Event("run.step.result", {"id": tool_id, "run": run, "step": step_id, "output": output, "is_error": is_error})
+
+
+def run_end(tool_id: str, run: int, status: str, report: str) -> Event:
+    """status: ok | error"""
+    return Event("run.end", {"id": tool_id, "run": run, "status": status, "report": report})
 
 
 def stop(reason: str) -> Event:
@@ -164,9 +192,16 @@ class ModelInfo:
     max_output: int | None = None
     efforts: list[str] = field(default_factory=list)
     default: bool = False
+    current: str = ""  # for an entry that means "the provider's own choice": the name of that choice, when known
+
+    @property
+    def name(self) -> str:
+        """The name to show. The agent's own choice keeps its label."""
+        return self.label if self.id == "default" and self.label else model_name(self.id, self.label)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "label": self.label or self.id, "context_window": self.context_window,
+        return {"id": self.id, "label": self.label or self.id, "name": self.name, "current": self.current,
+                "context_window": self.context_window,
                 "max_output": self.max_output, "efforts": self.efforts, "default": self.default}
 
 

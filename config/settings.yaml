@@ -32,11 +32,16 @@ providers:
   # opencode:
   #   acp: ["opencode", "acp"]
 
-voice:                          # jarvis voice setup installs a voice that runs on this computer
+voice:                          # a voice that runs on this computer downloads when Jarvis first starts
+  auto_download: true           # false: do not download it by itself (jarvis voice setup still does)
   stt: null                     # local, or provider/model for a speech server; empty uses local once it is installed
   tts: null                     # local, or provider/model for a speech server; empty uses local once it is installed
   voice: null                   # a built-in voice (alba, anna, charles, eve, george, jane, michael), or a name your TTS server accepts
   wake_word: null               # the word that starts listening in voice mode in the web UI
+
+memory:
+  auto: true                    # Jarvis saves and updates memory from chats by itself; false saves only when you ask
+  review_every: 10              # user messages between two memory reviews; 0 turns the review off
 
 media:
   image: null                   # provider/model for image generation

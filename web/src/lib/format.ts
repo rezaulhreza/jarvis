@@ -1,4 +1,4 @@
-import type { ToolItem } from './types'
+import type { RunState, ToolItem } from './types'
 
 /** Read what can be read from JSON that is still being streamed. */
 export function partialJson(text: string): Record<string, unknown> | null {
@@ -142,10 +142,20 @@ export function shortPath(path: string): string {
   return path.replace(/^\/(Users|home)\/[^/]+/, '~')
 }
 
-/** The name to show for a route. Another agent app has one model, its own, so the app's name is shown. */
+// The server makes the model names (llm/names.py). Each answer that carries one is kept here,
+// so a place that holds only the provider and the model id can show the name too.
+const modelNames = new Map<string, string>()
+
+export function learnModelName(provider: string | null | undefined, model: string | null | undefined, name: string | null | undefined): void {
+  if (provider && model && name) modelNames.set(`${provider}/${model}`, name)
+}
+
+/** The name to show for a route. An agent's own choice with no known name shows the agent's name. */
 export function modelName(providers: { id: string; label: string; kind: string }[] | undefined, provider: string | null | undefined, model: string | null | undefined): string | null {
+  const known = modelNames.get(`${provider}/${model}`)
+  if (known) return known
   const row = providers?.find((item) => item.id === provider)
-  if (row?.kind === 'agent') return row.label
+  if (row?.kind === 'agent' && (!model || model === 'default')) return row.label
   return model ?? null
 }
 
@@ -153,3 +163,13 @@ export function modelName(providers: { id: string; label: string; kind: string }
 export function count(number: number, word: string): string {
   return `${number} ${word}${number === 1 ? '' : 's'}`
 }
+
+/** "owner/repo #12" for a pull request link. */
+export function pullRequestName(url: string): string {
+  const [owner, repo, , number] = url.split('/').slice(3)
+  return `${owner}/${repo} #${number}`
+}
+const RUN_LABEL: Record<RunState, string> = { running: 'Running', waiting: 'Needs you', done: 'Done', error: 'Failed', stopped: 'Stopped' }
+
+/** The words for the state of a session another chat started. */
+export const runLabel = (run: RunState): string => RUN_LABEL[run]

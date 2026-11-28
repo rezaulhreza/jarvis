@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.1.0
+
+### New
+
+- Jarvis can start separate sessions that work at the same time. Each session shows as a card in the chat with what it does now, and as a row under its chat in the sidebar. When a session finishes, its report reaches the chat that started it.
+- A task list shows Jarvis's plan while it works, and the footer shows how long the turn runs and how many tokens it used.
+- The web UI and the desktop app have panes for the project's files, a browser for pages on your computer, a terminal, and an info panel with the folder, branch, context use and connectors. Ctrl+Shift+F, Ctrl+Shift+B and Ctrl+J open them (Cmd on a Mac).
+- Each chat in the sidebar has a menu: pin, mark as unread, rename, fork, move to a section of your own, archive and delete. A chat that links to GitHub pull requests shows how many.
+- Your own messages have a copy button.
+- Jarvis saves and updates what it remembers about you from your chats. Each change shows in the chat and can be undone. Set `memory.auto: false` to save only when you ask.
+- Jarvis works with all of Google Workspace (Gmail, Calendar, Drive, Docs, Sheets, Tasks, contacts and more) through the `gws` command-line tool, as well as Google's own `gwscli`. `jarvis google setup` connects it.
+- The Connectors page shows Telegram and Google Workspace with their state and the command that sets them up.
+- The model picker lists the models of OpenCode, Gemini CLI and the other ACP agents, and of the Gemini API.
+- Jarvis shows the full name of the model that answered, such as "Sonnet 5.5", from what the provider reports.
+- The built-in voice downloads by itself when Jarvis first starts, and continues after an interrupted download. Settings and `jarvis voice` can unload it from memory, turn it off and on, and install it again.
+- The terminal UI scrolls with PageUp, PageDown, Shift+Up and Shift+Down, and keeps your place while answers arrive. Typing `/` opens a list of commands, and Tab completes a command.
+- `/copy` in the terminal UI copies the last answer, the whole chat (`/copy all`), the last code block (`/copy code`) or one message by its number.
+
+### Fixed
+
+- The desktop app on macOS no longer quits when you open the camera. It also asks for permission before it uses speech recognition, screen capture or other apps.
+- Closing a project on the new chat screen hides it from the recent list only. The project stays in the sidebar.
+- Jarvis stops the programs it starts to read an agent's models, also after an error.
+
 ## 1.0.0
 
 Jarvis 1.0 is a new program, one agent on your own computer for whatever you want done. It has a new terminal UI, a new web UI and a desktop window, and all three share your chats and settings.

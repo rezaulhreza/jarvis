@@ -35,6 +35,7 @@ class ToolContext:
     cwd: str = ""
     emit: Callable[[str], None] | None = None  # live output, for long commands
     reads: dict[str, Any] | None = None  # files read in this chat; see file_tools. None turns the read rule off
+    call_id: str = ""  # the tool call this context belongs to, when the agent runs it
 
 
 @dataclass(slots=True)
@@ -155,6 +156,69 @@ def kill_tree(process: Any) -> None:
     try:
         process.kill()  # taskkill is missing or failed: stop at least the process itself
     except OSError:
+        pass
+
+
+def _descendants(pid: int) -> list[int]:
+    """The processes below ``pid`` now (POSIX). Once a parent exits, nothing leads to its children."""
+    try:
+        table = subprocess.run(["ps", "-Ao", "pid=,ppid="], stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children: dict[int, list[int]] = {}
+    for line in table.splitlines():
+        fields = line.split()
+        if len(fields) == 2:
+            children.setdefault(int(fields[1]), []).append(int(fields[0]))
+    found: list[int] = []
+    waiting = [pid]
+    while waiting:
+        below = children.get(waiting.pop(), [])
+        found += below
+        waiting += below
+    return found
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+async def stop_process(process: Any, grace: float = 2.0) -> None:
+    """End a process started with own_group(), and everything it started. First its input closes, so
+    it can end by itself. Then whatever is left is killed, also when the caller is cancelled. A child
+    can have a process group of its own, so the children are listed while their parent still runs."""
+    family = _descendants(process.pid) if os.name != "nt" and process.returncode is None else []
+    try:
+        if process.stdin:
+            try:
+                process.stdin.close()
+            except (OSError, RuntimeError):
+                pass
+        if process.returncode is None:
+            try:
+                await asyncio.wait_for(process.wait(), grace)
+            except asyncio.TimeoutError:
+                pass
+        for _ in range(20):  # a child that ends with its parent gets a moment to do so
+            if not any(_running(pid) for pid in family):
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        for pid in family:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if os.name != "nt" or process.returncode is None:
+            kill_tree(process)  # on POSIX also after a normal exit: the group can still hold processes
+    try:
+        await asyncio.wait_for(process.wait(), 2)
+    except asyncio.TimeoutError:
         pass
 
 

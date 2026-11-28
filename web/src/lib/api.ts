@@ -1,4 +1,16 @@
-import type { AppState, Block, ChatSettings, FolderList, Limits, ModelRow, Project, ProviderRow, RewindResult, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
+import { learnModelName } from './format'
+import type { AppState, Block, ChatMarks, ChatSettings, FolderList, Limits, LocalVoice, MemoryChange, ModelRow, Project, ProviderRow, RewindResult, Section, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
+
+/** One folder of a project in the Files pane. Paths are relative to the root. */
+export interface FileTree { root: string; path: string; entries: { name: string; path: string; dir: boolean; size: number | null }[]; more: number }
+export interface FileText { path: string; size: number; binary: boolean; text: string; truncated: boolean }
+
+/** The info panel: where the chat works, its context use (estimated parts) and the connectors. */
+export interface ChatInfo {
+  folder: string; project: string | null; branch: string | null; provider: string | null; model: string | null
+  context: { used: number | null; window: number | null; measured: boolean; parts: { messages: number; system: number; tools: number; memory: number } }
+  connectors: { name: string; ready: boolean; tools: number; error: string }[]
+}
 
 export interface Skill { name: string; description: string; body: string; own: boolean }
 
@@ -13,6 +25,18 @@ export interface Connector {
   ready: boolean
   tools: number
   error: string
+}
+
+export type VoiceAction = 'download' | 'unload' | 'disable' | 'enable' | 'reinstall'
+export interface BuiltinConnector {
+  id: string
+  label: string
+  description: string
+  state: 'ready' | 'attention' | 'off'
+  message: string
+  services: string[]
+  command: string
+  guide: string
 }
 
 export class ApiError extends Error {
@@ -57,22 +81,38 @@ function upload(file: File): RequestInit {
   return { method: 'POST', body: form }
 }
 
+/** Keep the model names an answer carries (see format.ts). */
+function named<T>(answer: Promise<T>, learn: (value: T) => void): Promise<T> {
+  return answer.then((value) => { learn(value); return value })
+}
+
+const learnRoute = (row: { provider?: string | null; model?: string | null; model_name?: string }) =>
+  learnModelName(row.provider, row.model, row.model_name)
+
 export const api = {
-  state: () => request<AppState>('/api/state'),
+  state: () => named(request<AppState>('/api/state'), (app) => learnRoute(app.chat)),
   usage: (refresh = false) => request<{ limits: Limits[]; totals: UsageTotal[] }>(`/api/usage${refresh ? '?refresh=1' : ''}`),
-  setChat: (fields: Partial<ChatSettings>) => request<ChatSettings>('/api/chat', json('PUT', fields)),
+  setChat: (fields: Partial<ChatSettings>) => named(request<ChatSettings>('/api/chat', json('PUT', fields)), learnRoute),
   setSection: (section: string, fields: Record<string, string | boolean | null>) =>
     request<Record<string, unknown>>(`/api/settings/${section}`, json('PUT', fields)),
   models: (provider: string) =>
-    request<{ models: ModelRow[]; default: string | null }>(`/api/providers/${encodeURIComponent(provider)}/models`),
+    named(request<{ models: ModelRow[]; default: string | null }>(`/api/providers/${encodeURIComponent(provider)}/models`),
+      ({ models }) => models.forEach((model) => learnModelName(provider, model.id, model.id === 'default' ? model.current : model.name))),
   setProvider: (id: string, fields: Record<string, string | boolean | null>) =>
     request<ProviderRow>(`/api/providers/${encodeURIComponent(id)}`, json('PUT', fields)),
   deleteProvider: (id: string) => request<{ ok: boolean }>(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   sessions: (query = '', project: string | null = null) =>
-    request<{ sessions: Session[] }>(`/api/sessions?q=${encodeURIComponent(query)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
-  session: (id: string) => request<{ session: Session; messages: StoredMessage[] }>(`/api/sessions/${id}`),
+    named(request<{ sessions: Session[] }>(`/api/sessions?q=${encodeURIComponent(query)}${project ? `&project=${encodeURIComponent(project)}` : ''}`),
+      ({ sessions }) => sessions.forEach(learnRoute)),
+  session: (id: string) => named(request<{ session: Session; messages: StoredMessage[] }>(`/api/sessions/${id}`),
+    ({ session }) => learnRoute(session)),
   renameSession: (id: string, title: string) => request<Session>(`/api/sessions/${id}`, json('PATCH', { title })),
+  markSession: (id: string, marks: ChatMarks) => request<Session>(`/api/sessions/${id}`, json('PATCH', marks)),
+  duplicateSession: (id: string) => request<Session>(`/api/sessions/${id}/duplicate`, { method: 'POST' }),
+  sections: () => request<{ sections: Section[] }>('/api/sections'),
+  createSection: (name: string) => request<Section>('/api/sections', json('POST', { name })),
+  deleteSection: (id: string) => request<{ ok: boolean }>(`/api/sections/${id}`, { method: 'DELETE' }),
   deleteSession: (id: string) => request<{ ok: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
   rewind: (id: string, messageId: number, restoreFiles: boolean) =>
     request<RewindResult>(`/api/sessions/${id}/rewind`, json('POST', { message_id: messageId, restore_files: restoreFiles })),
@@ -83,6 +123,7 @@ export const api = {
   projects: () => request<{ projects: Project[] }>('/api/projects'),
   openProject: (path: string) => request<Project>('/api/projects', json('POST', { path })),
   removeProject: (path: string) => request<{ ok: boolean }>(`/api/projects?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
+  hideRecentProject: (path: string) => request<{ ok: boolean }>(`/api/projects/recent?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
   folders: (path: string | null = null) =>
     request<FolderList>(`/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   setGoal: (id: string, goal: string | null) => request<Session>(`/api/sessions/${id}`, json('PATCH', { goal })),
@@ -96,6 +137,13 @@ export const api = {
     request<{ results: { name: string; description: string; stars: number; url: string }[] }>(`/api/skills/search?q=${encodeURIComponent(query)}`),
   installSkill: (url: string) => request<unknown>('/api/skills/install', json('POST', { url })),
 
+  info: (session: string | null, folder: string | null) =>
+    request<ChatInfo>(`/api/info?session=${encodeURIComponent(session ?? '')}&folder=${encodeURIComponent(folder ?? '')}`),
+  stopSession: (id: string) => request<{ ok: boolean }>(`/api/sessions/${id}/stop`, { method: 'POST' }),
+  fileTree: (root: string, path = '') =>
+    request<FileTree>(`/api/fs/tree?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
+  readFile: (root: string, path: string) =>
+    request<FileText>(`/api/fs/read?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
   fork: (id: string) => request<Session>(`/api/sessions/${id}/fork`, { method: 'POST' }),
 
   skills: () => request<{ skills: Skill[] }>('/api/skills'),
@@ -104,6 +152,7 @@ export const api = {
   deleteSkill: (name: string) => request<{ ok: boolean }>(`/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
   connectorPresets: () => request<{ presets: Record<string, { label: string; url: string; description: string }> }>('/api/connectors/presets'),
+  builtinConnectors: () => request<{ connectors: BuiltinConnector[] }>('/api/connectors/builtin'),
   connectors: () => request<{ connectors: Connector[]; tool_names: string[] }>('/api/connectors'),
   saveConnector: (name: string, fields: Record<string, unknown>) =>
     request<{ connectors: Connector[]; tool_names: string[] }>(`/api/connectors/${encodeURIComponent(name)}`, json('PUT', fields)),
@@ -112,6 +161,9 @@ export const api = {
   memory: () => request<{ user: string; memory: string; skills: { name: string; description: string }[] }>('/api/memory'),
   setMemory: (fields: { user?: string; memory?: string }) =>
     request<{ user: string; memory: string; skills: { name: string; description: string }[] }>('/api/memory', json('PUT', fields)),
+
+  undoMemoryChange: (id: string) =>
+    request<{ change: MemoryChange }>(`/api/memory/changes/${encodeURIComponent(id)}/undo`, { method: 'POST' }),
 
   knowledge: () =>
     request<{ stats: Record<string, unknown>; sources: { source: string; title: string; kind: string; chunks: number; updated_at: number }[] }>('/api/knowledge'),
@@ -141,5 +193,7 @@ export const api = {
     }
     return response
   },
+  localVoice: () => request<LocalVoice>('/api/voice/local'),
+  localVoiceAction: (action: VoiceAction) => request<LocalVoice>(`/api/voice/local/${action}`, { method: 'POST' }),
   fileUrl: (path: string) => `/api/files?path=${encodeURIComponent(path)}`,
 }

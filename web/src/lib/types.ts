@@ -22,7 +22,17 @@ export interface ToolMeta {
   path?: string
   url?: string
   via?: string
+  runs?: RunItem[] // delegate: one entry per sub-agent run
+  session_id?: string // start_session: the session it started
+  title?: string
 }
+
+/** A sub-agent run inside a delegate call, with the tool calls it made. */
+export interface RunItem { run: number; label: string; status: 'running' | 'ok' | 'error'; report: string; steps: RunStep[] }
+export interface RunStep { id: string; name: string; summary: string; status: 'running' | 'ok' | 'error'; output: string }
+
+/** The state of a session another chat started. waiting: it needs the user (an approval or a question). */
+export type RunState = 'running' | 'waiting' | 'done' | 'error' | 'stopped'
 
 export interface TurnError { kind: string; message: string; hint?: string; status?: number | null }
 /** How a turn is paid for (llm/pricing.py): a local runtime, a subscription, an API with a known price, or not known. */
@@ -34,7 +44,10 @@ export interface StoredMessage {
   id: number
   role: 'user' | 'assistant'
   content: Block[]
-  meta: { provider?: string; model?: string; usage?: Usage; stop?: string; error?: TurnError; origin?: MessageOrigin; checkpoint?: boolean }
+  meta: {
+    provider?: string; model?: string; model_name?: string; usage?: Usage; stop?: string; error?: TurnError; origin?: MessageOrigin; checkpoint?: boolean
+    memory?: MemoryChange[]; reports?: ReportRef[]
+  }
   created_at: number
 }
 
@@ -44,6 +57,7 @@ export interface Session {
   cwd: string | null
   provider: string | null
   model: string | null
+  model_name?: string
   created_at: number
   updated_at: number
   context: Context | null
@@ -53,8 +67,22 @@ export interface Session {
   todos?: Todo[]
   side_of?: string | null // on a side chat: the chat it was copied from
   side?: string | null // on a chat: its one side chat
+  parent?: string | null // on a session another chat started: that chat
+  children?: string[] // on a chat: the sessions it started
+  run?: RunState | null // on a session another chat started: what it is doing
+  activity?: string | null // while such a session runs: its latest tool call, "Reading app.py"
   totals?: Usage | null // tokens and cost of the whole chat so far; null before the first answer
+  pinned?: boolean
+  unread?: boolean // the user marked it as unread
+  archived?: boolean
+  section_id?: string | null // the user's own section of the chat list
+  pull_requests?: string[] // links found in the chat's messages and tool output
 }
+
+/** A section the user made in the chat list. */
+export interface Section { id: string; name: string }
+
+export type ChatMarks = Partial<Pick<Session, 'pinned' | 'unread' | 'archived' | 'section_id'>>
 
 /** A folder opened as a project. New chats in it work in that folder. */
 export interface Project {
@@ -65,6 +93,7 @@ export interface Project {
   exists: boolean
   git_branch: string | null
   instructions: string | null
+  recent: boolean // false when the user hid it from the recent list on the home screen
 }
 
 export interface FolderList { path: string; parent: string | null; home: string; dirs: { name: string; path: string }[] }
@@ -88,11 +117,12 @@ export interface ProviderRow {
   hint: string
 }
 
-export interface ModelRow { id: string; label: string; context_window: number | null; max_output: number | null; efforts: string[]; default: boolean }
+export interface ModelRow { id: string; label: string; name: string; current: string; context_window: number | null; max_output: number | null; efforts: string[]; default: boolean }
 
 export interface ChatSettings {
   provider: string | null
   model: string | null
+  model_name?: string
   effort: string | null
   permission_mode: string
   persona: string
@@ -111,6 +141,15 @@ export interface Capabilities {
   speech_type?: string | null // the audio /api/voice/speak sends: audio/wav or audio/mpeg
   voices?: string[] // the built-in voices, when the built-in voice speaks
   voice?: string | null
+}
+
+/** The built-in voice, as /api/voice/local reports it. */
+export interface LocalVoice {
+  state: 'off' | 'no_extra' | 'downloading' | 'failed' | 'not_installed' | 'loaded' | 'installed'
+  disk_bytes: number
+  download_bytes: number // what is still missing
+  download: { item: string | null; done: number; total: number }
+  error: string
 }
 
 export interface AppState {
@@ -146,6 +185,7 @@ export interface ToolItem {
   status: ToolStatus
   meta: ToolMeta
   images: ToolImage[]
+  runs?: RunItem[]
   approval?: { risk: string; always: string; decision?: string }
 }
 
@@ -154,7 +194,19 @@ export type Item =
   | { kind: 'thinking'; id: string; text: string; done: boolean }
   | ToolItem
   | { kind: 'notice'; id: string; level: string; text: string }
+  | { kind: 'memory'; id: string; change: MemoryChange }
   | QuestionItem
+
+/** One change to the memory files. source: chat (the memory tool), review (the memory review) or user. */
+export interface MemoryChange {
+  id: string
+  target: 'user' | 'memory'
+  action: 'add' | 'update' | 'remove'
+  old: string | null
+  new: string | null
+  source: 'chat' | 'review' | 'user'
+  undone?: boolean
+}
 
 export interface QuestionItem {
   kind: 'question'
@@ -170,9 +222,12 @@ export interface QuestionItem {
 export interface QueueItem { id: number; content: Block[]; steering: boolean }
 
 /** Who wrote a user message: the user, or Jarvis itself when a goal is not met yet. */
-export type MessageOrigin = 'user' | 'goal'
+export type MessageOrigin = 'user' | 'goal' | 'session'
 
-export interface UserEntry { role: 'user'; key: string; content: Block[]; origin?: MessageOrigin; messageId?: number }
+/** A report from a session the chat started, as a stored message keeps it. */
+export interface ReportRef { child_id: string; title: string; status: RunState }
+
+export interface UserEntry { role: 'user'; key: string; content: Block[]; origin?: MessageOrigin; messageId?: number; reports?: ReportRef[] }
 
 export interface AssistantEntry {
   role: 'assistant'
@@ -182,9 +237,11 @@ export interface AssistantEntry {
   error?: TurnError | null
   provider?: string | null
   model?: string | null
+  modelName?: string // the model that answered, by name
   usage?: Usage
   messageId?: number // the stored assistant message, once the turn is saved
   checkpoint?: boolean // the server can undo this turn's file changes
+  startedAt?: number // epoch seconds, for the elapsed time while the turn runs
 }
 
 export type Entry = UserEntry | AssistantEntry
@@ -192,7 +249,7 @@ export type Entry = UserEntry | AssistantEntry
 export interface LimitWindow { name: string; used: number; resets_at: number | null }
 export interface Limits { provider: string; label?: string; plan?: string | null; at?: number; windows: LimitWindow[] }
 export interface UsageTotal {
-  provider: string; label: string; model: string; turns: number
+  provider: string; label: string; model: string; model_name?: string; turns: number
   input: number; output: number; cache_read: number; cache_write: number; cost_usd: number
 }
 

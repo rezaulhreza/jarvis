@@ -53,6 +53,12 @@ def call(tool_id: str, name: str, arguments: dict[str, Any]) -> list[Event]:
     return [ev.tool_start(tool_id, name), ev.tool_call(tool_id, name, arguments), ev.stop("tool_use")]
 
 
+@pytest.fixture(autouse=True)
+def no_voice_download(monkeypatch):
+    """No test may download the voice models by starting the web UI, the window or the terminal UI."""
+    monkeypatch.setenv("JARVIS_NO_VOICE_DOWNLOAD", "1")
+
+
 @pytest.fixture
 def services(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path / "data"))
@@ -75,6 +81,8 @@ def harness(services, tmp_path):
         services.settings.set_provider("fake", base_url="http://fake")
         services.registry._cache["fake"] = (services.settings.provider("fake"), provider)
         services.settings.set_chat(provider="fake", model="fake-model", permission_mode=mode)
+        # The memory review is a model call of its own; tests that are about memory turn it on.
+        services.settings.set_section("memory", {"auto": False})
         session = services.store.create_session(cwd=str(work))
         return Agent(services), provider, session
 

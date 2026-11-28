@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, AudioLines, Camera, Check, ChevronDown, ChevronRight, Circle, CircleDot, FileText, Loader2, Mic, Paperclip, ShieldOff, Square, X } from 'lucide-react'
+import { ArrowUp, AudioLines, Camera, ChevronDown, FileText, Loader2, Mic, Paperclip, ShieldOff, Square, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, ApiError } from '../lib/api'
 import { BUILT_IN_COMMANDS } from '../lib/commands'
@@ -23,41 +23,6 @@ const NO_VOICE = { listen: false, speak: false, serverStt: false, serverTts: fal
 const IDLE_VOICE: ReturnType<typeof useVoice> = {
   phase: 'idle', handsFree: false, muted: false, heard: false, interim: '', said: '', pending: '', question: '', sentence: '',
   error: null, speakingKey: null, demo: null,
-}
-
-/** The task list Jarvis keeps for the work in progress. */
-function Tasks() {
-  const todos = usePane((pane) => pane.todos)
-  const [open, setOpen] = useState(true)
-  if (!todos.length) return null
-  const done = todos.filter((item) => item.status === 'done').length
-  const current = todos.find((item) => item.status === 'in_progress')
-  return (
-    <div className="mb-2 rounded-lg border border-line bg-surface text-[13px]">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 px-3 py-1.5 text-left">
-        <ChevronRight size={13} className={clsx('shrink-0 text-muted transition-transform', open && 'rotate-90')} aria-hidden />
-        <span className="font-medium">Tasks</span>
-        <span className="text-muted">{done} of {todos.length} done</span>
-        {!open && current && <span className="min-w-0 flex-1 truncate text-ink-2">{current.content}</span>}
-      </button>
-      {open && (
-        <ul className="max-h-40 space-y-0.5 overflow-y-auto border-t border-line px-3 py-1.5">
-          {todos.map((item, index) => (
-            <li key={index} className="flex items-start gap-2">
-              <span className="mt-[3px] shrink-0" aria-hidden>
-                {item.status === 'done' ? <Check size={13} className="text-ok" />
-                  : item.status === 'in_progress' ? <CircleDot size={13} className="text-accent" /> : <Circle size={13} className="text-muted" />}
-              </span>
-              <span className={clsx('min-w-0 [overflow-wrap:anywhere]', item.status === 'done' && 'text-muted line-through', item.status === 'in_progress' && 'font-medium')}>
-                {item.content}
-                <span className="sr-only">{item.status === 'done' ? ' (done)' : item.status === 'in_progress' ? ' (in progress)' : ''}</span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
 }
 
 /** The tightest usage window of the provider in use, shown only when it is getting close to the limit. */
@@ -307,7 +272,6 @@ export function Composer() {
     return (
       <div className="shrink-0 border-t border-line px-4 pb-5 pt-4 sm:px-8 sm:pb-6">
         <div className="mx-auto w-full max-w-[52rem]">
-          <Tasks />
           <VoiceBar />
         </div>
       </div>
@@ -318,7 +282,6 @@ export function Composer() {
     <div className="shrink-0 px-3 pb-3 sm:px-6 sm:pb-4">
       {/* A container: a side chat is narrower than the window, so the toolbar fits itself to this box, not to the screen. */}
       <div className="@container relative mx-auto w-full max-w-[52rem]">
-        <Tasks />
         {queue.length > 0 && (
           <div className="mb-2 space-y-1">
             {queue.map((item, index) => (

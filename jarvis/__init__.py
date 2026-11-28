@@ -1,3 +1,3 @@
 """Jarvis: a local AI harness. One agent, any model, a terminal UI and a web UI."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

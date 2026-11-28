@@ -31,6 +31,8 @@ from ..runtime.agent import Agent, Turn
 from ..runtime.config import EFFORTS, PERMISSION_MODES
 from ..runtime.projects import ProjectError, describe
 from ..runtime.services import Services
+from . import copying
+from .complete import match_commands
 
 DARK = Theme(name="jarvis", primary="#e0a458", secondary="#8a8a8a", accent="#e0a458", foreground="#dcdcdc",
              background="#0f0f0f", surface="#161616", panel="#1d1d1d", success="#7fb069", warning="#e0a458",
@@ -67,13 +69,13 @@ COMMANDS = {
     "/context": "Show context and token use",
     "/providers": "Show which providers are ready",
     "/usage": "Show subscription limits and tokens used",
-    "/memory": "Show what Jarvis remembers",
+    "/memory": "Show what Jarvis remembers. /memory undo takes back the last change this chat made",
     "/goal": "Keep working until a goal is met: /goal <condition>, /goal clear",
     "/remember": "Save a fact to memory: /remember <text>",
     "/side": "Open this chat's side chat (a copy of it), or go back from it",
     "/cwd": "Change the working folder: /cwd <path>",
     "/project": "Open a project and start a new chat in it: /project, or /project <path>",
-    "/copy": "Copy the last answer",
+    "/copy": "Copy the last reply, or: all, code, list, <number>",
     "/theme": "Switch between dark and light",
     "/voice": "Speak answers aloud, or stop speaking them (Ctrl+T dictates a message)",
     "/quit": "Leave Jarvis",
@@ -257,6 +259,12 @@ class Note(Static):
         super().__init__(markup(f"[{style}]· {escape(text)}[/]"), classes="note")
 
 
+def memory_note(change: dict[str, Any]) -> Note:
+    """A memory change, shown as a quiet line. /memory undo takes it back."""
+    from ..runtime.memory import describe
+    return Note(describe(change))
+
+
 def goal_note(content: list[dict[str, Any]]) -> Note:
     """The message that sends the model back to a goal, shown as a quiet line."""
     text = "\n".join(b["text"] for b in content if b["type"] == "text")
@@ -289,6 +297,11 @@ class Composer(TextArea):
         self.insert("\n")
 
     async def _on_key(self, event: events.Key) -> None:
+        app: Any = self.app
+        if app.menu_key(event.key) or app.scroll_key(event.key, self.text):
+            event.prevent_default()
+            event.stop()
+            return
         if event.key == "enter":
             event.prevent_default()
             event.stop()
@@ -303,14 +316,6 @@ class Composer(TextArea):
             event.prevent_default()
             event.stop()
             self.insert("\n")
-            return
-        if event.key == "tab" and self.text.startswith("/") and " " not in self.text:
-            matches = [name for name in COMMANDS if name.startswith(self.text)]
-            if matches:
-                event.prevent_default()
-                event.stop()
-                self.load_text(matches[0] + " ")
-                self.move_cursor(self.document.end)
             return
         if event.key == "up" and not self.text and self.app.queued:  # type: ignore[attr-defined]
             event.prevent_default()
@@ -327,8 +332,18 @@ class Composer(TextArea):
             return
         await super()._on_key(event)
 
+    def recalling(self) -> bool:
+        """The box holds an earlier message, unchanged, so Up and Down go on through the history."""
+        return bool(self.text) and self.text == self._recalled()
+
     def _recalled(self) -> str:
         return self.sent[self._cursor] if self._cursor < len(self.sent) else ""
+
+
+class CommandMenu(OptionList):
+    """The commands that fit what is typed. The message box keeps the keyboard."""
+
+    can_focus = False
 
 
 # --- pickers --------------------------------------------------------------------
@@ -411,6 +426,8 @@ class JarvisApp(App[None]):
                 background: $background; }
     #composer:focus { border: round $primary; }
     #hint { height: auto; margin: 0 3; color: $text-muted; }
+    #commands { height: auto; max-height: 10; margin: 0 2; padding: 0 1; border: round $panel;
+                background: $background; scrollbar-size-vertical: 1; text-wrap: nowrap; text-overflow: ellipsis; }
     #status { height: 1; margin: 0 3 0 3; color: $text-muted; }
     Picker { align: center middle; }
     #picker { width: 78; max-width: 95%; height: auto; max-height: 80%; background: $surface; border: round $primary;
@@ -422,7 +439,9 @@ class JarvisApp(App[None]):
     BINDINGS = [Binding("escape", "stop", "Stop", show=False), Binding("ctrl+c", "interrupt", "Quit", show=False, priority=True),
                 Binding("ctrl+n", "new_chat", "New chat", show=False), Binding("ctrl+o", "pick_model", "Model", show=False),
                 Binding("ctrl+r", "resume", "Chats", show=False),
-                Binding("ctrl+t", "dictate", "Dictate", show=False, priority=True)]
+                Binding("ctrl+t", "dictate", "Dictate", show=False, priority=True),
+                Binding("shift+up", "scroll_transcript('line_up')", show=False),
+                Binding("shift+down", "scroll_transcript('line_down')", show=False)]
     ENABLE_COMMAND_PALETTE = False
     TITLE = "Jarvis"
 
@@ -446,9 +465,13 @@ class JarvisApp(App[None]):
         self._usage: dict[str, Any] = {}
         self._started = 0.0
         self._last_answer = ""
+        self._live: list[str] = []  # the reply that is streaming and not yet saved, for /copy
+        self._unseen_approval: ToolCard | None = None  # waits until the user is at the bottom again
+        self.system_copy = copying.system_copy  # tests replace the clipboard program
         self._last_interrupt = 0.0
         self._last_escape = 0.0  # Esc twice on an empty message box opens /rewind
         self._route: tuple[str, str] | None = None
+        self._reported = ""  # the name of the model the provider said is answering
         self._dictation = ""  # "listening" or "transcribing" while Ctrl+T dictation runs
         self._recorder: Any = None
         self._spoken: Any = None  # speaks the answer sentence by sentence while /voice is on
@@ -458,6 +481,9 @@ class JarvisApp(App[None]):
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="transcript")
         yield Static("", id="hint")
+        menu = CommandMenu(id="commands")
+        menu.display = False
+        yield menu
         yield Composer()
         yield Static("", id="status")
 
@@ -468,6 +494,7 @@ class JarvisApp(App[None]):
         self.transcript = self.query_one("#transcript", VerticalScroll)
         self.transcript.anchor()
         self.composer = self.query_one(Composer)
+        self.menu = self.query_one(CommandMenu)
         self.composer.focus()
         self.set_interval(0.25, self.refresh_status)
         if self.session_id:
@@ -489,7 +516,8 @@ class JarvisApp(App[None]):
         await self.add(Static(markup(
             f"[bold]Jarvis[/] [dim]{__version__} ·[/] [bold]{escape(project['name'])}[/]"
             f"[dim]{branch} · {escape(short_path(self.cwd))}[/]\n"
-            "[dim]Enter sends · Ctrl+J new line · / commands · Esc stops · Ctrl+O model · Ctrl+R chats · Ctrl+T dictates[/]")))
+            "[dim]Enter sends · Ctrl+J new line · / commands · Esc stops · PgUp/PgDn scroll\n"
+            "Ctrl+O model · Ctrl+R chats · Ctrl+T dictates[/]")))
 
     async def find_route(self) -> None:
         try:
@@ -507,7 +535,7 @@ class JarvisApp(App[None]):
         self.session_id, self.cwd = session_id, session.get("cwd") or self.cwd
         self._ctx = session["state"].get("context") or {}
         if session.get("provider") and session.get("model"):
-            self._route = (session["provider"], session["model"])
+            self._route, self._reported = (session["provider"], session["model"]), ""
         await self.add(Static(markup(f"[bold]{escape(session['title'] or 'Chat')}[/] "
                                                f"[dim]{escape(short_path(self.cwd))}[/]")))
         for message in self.services.store.messages(session_id):
@@ -517,6 +545,9 @@ class JarvisApp(App[None]):
         if message["role"] == "user":
             if message.get("meta", {}).get("origin") == "goal":
                 await self.add(goal_note(message["content"]))
+            elif message.get("meta", {}).get("origin") == "session":
+                for ref in message["meta"].get("reports") or [{}]:
+                    await self.add(Note(f"Report from the session {ref.get('title', '')}".strip() + "."))
             else:
                 await self.add(UserMessage(message["content"]))
             return
@@ -537,6 +568,8 @@ class JarvisApp(App[None]):
                 card.images = len(item.get("images") or [])
                 card.state = "error" if card.is_error else "ok"
                 card.refresh_body()
+        for change in message.get("meta", {}).get("memory") or []:
+            await self.add(memory_note(change))
         error = message.get("meta", {}).get("error")
         if error:
             await self.add(ErrorCard(error))
@@ -545,21 +578,97 @@ class JarvisApp(App[None]):
 
     async def clear_transcript(self) -> None:
         await self.transcript.remove_children()
+        self.transcript.anchor()  # a new view starts at the bottom and follows it
         self.tools.clear()
+        self._unseen_approval, self._live, self._last_answer = None, [], ""
         self._answer = self._stream = self._thinking = None
 
     # --- input ---------------------------------------------------------
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         text = event.text_area.text
-        hint = self.query_one("#hint", Static)
-        if text.startswith("/") and " " not in text and "\n" not in text:
-            matches = [(name, about) for name, about in COMMANDS.items() if name.startswith(text)]
-            matches += [(f"/{w['name']}", w["description"]) for w in self.services.workflows.list()
-                        if f"/{w['name']}".startswith(text)]
-            hint.update(Text("\n").join(markup(f"[bold]{name}[/]  [dim]{about}[/]") for name, about in matches[:8]))
+        rows: list[tuple[str, str]] = []
+        if text.startswith("/") and not self.composer.recalling():
+            workflows = [(f"/{w['name']}", w["description"]) for w in self.services.workflows.list()]
+            rows = match_commands(text, [*COMMANDS.items(), *workflows])
+        self.show_menu(rows)
+
+    def show_menu(self, rows: list[tuple[str, str]]) -> None:
+        """List the commands that fit above the message box. With no rows, the list closes."""
+        self.menu.clear_options()
+        options = []
+        for name, about in rows:
+            line = Text(f"{name:<11}", style="bold", no_wrap=True, overflow="ellipsis")
+            line.append(f"  {about}", style="not bold dim")
+            options.append(Option(line, id=name))
+        self.menu.add_options(options)
+        self.menu.display = bool(rows)
+        if rows:
+            self.menu.highlighted = 0
+            self.query_one("#hint", Static).update("")
         else:
             self.show_queue()
+
+    def menu_key(self, key: str) -> bool:
+        """Keys the command list takes while it is open. True when the key is used up."""
+        if not self.menu.display or self.menu.highlighted is None:
+            return False
+        name = self.menu.get_option_at_index(self.menu.highlighted).id or ""
+        if key in ("up", "down"):
+            self.menu.action_cursor_up() if key == "up" else self.menu.action_cursor_down()
+        elif key == "escape":
+            self.show_menu([])
+        elif key == "tab" or (key == "enter" and self.composer.text not in {*COMMANDS, name}):
+            self.complete_command(name)
+        else:
+            if key == "enter":
+                self.show_menu([])
+            return False
+        return True
+
+    def complete_command(self, name: str) -> None:
+        self.composer.load_text(f"{name} ")
+        self.composer.move_cursor(self.composer.document.end)
+        self.composer.focus()
+        self.show_menu([])
+
+    @on(OptionList.OptionSelected, "#commands")
+    def _command_clicked(self, event: OptionList.OptionSelected) -> None:
+        self.complete_command(event.option.id or "")
+
+    # --- scrolling -----------------------------------------------------
+
+    def scroll_key(self, key: str, draft: str) -> bool:
+        """Scroll the transcript from the message box. Keys that edit a draft keep doing that."""
+        moves = {"pageup": "page_up", "pagedown": "page_down", "ctrl+home": "home", "ctrl+end": "end"}
+        if "\n" not in draft:  # in a longer draft, Shift+Up and Shift+Down select text
+            moves.update({"shift+up": "line_up", "shift+down": "line_down"})
+        if not draft:
+            moves.update({"home": "home", "end": "end"})
+        if key not in moves:
+            return False
+        self.action_scroll_transcript(moves[key])
+        return True
+
+    def action_scroll_transcript(self, move: str) -> None:
+        view = self.transcript
+        {"page_up": view.scroll_page_up, "page_down": view.scroll_page_down, "line_up": view.scroll_up,
+         "line_down": view.scroll_down, "home": view.scroll_home, "end": view.scroll_end}[move](animate=False)
+
+    def following(self) -> bool:
+        """The view stays with the newest output: the user has not scrolled up, or is back at the bottom."""
+        # Textual's own flag. Comparing scroll_y with max_scroll_y is wrong for a frame after new output arrives.
+        view = self.transcript
+        return not view._anchor_released or view.scroll_y >= view.max_scroll_y
+
+    def attend_approval(self) -> None:
+        """Give the keyboard to a waiting tool call once the user is back at the bottom, where it shows."""
+        card = self._unseen_approval
+        if card is None or card.state != "waiting":
+            self._unseen_approval = None
+        elif self.following() and len(self.screen_stack) == 1:
+            self._unseen_approval = None
+            card.focus()
 
     def show_queue(self) -> None:
         """Messages waiting for the model, above the composer."""
@@ -575,6 +684,9 @@ class JarvisApp(App[None]):
         return text
 
     def submit(self, text: str) -> None:
+        self.show_menu([])
+        if text.split(" ")[0] != "/copy":
+            self.transcript.scroll_end(animate=False)  # what the user sends is shown, and followed
         if text.startswith("/"):
             self.query_one("#hint", Static).update("")
             self.run_worker(self.command(text), exclusive=False)
@@ -600,24 +712,42 @@ class JarvisApp(App[None]):
             return
         self._started = time.monotonic()
         self._answer = self._stream = self._thinking = None
-        async for event in self.turn.events():
+        self._live = []
+        turn, seen = self.turn, 0
+        async for event in turn.events():
+            seen += 1
             await self.handle(event)
+            if event["type"] == "turn.end":
+                break  # a memory review may still run; its changes follow on their own
+        self.run_worker(self.late_events(turn, seen), exclusive=False)
         if self.queued:
             text = self.queued.pop(0)
             self.show_queue()
             await self.send(text)
 
+    async def late_events(self, turn: Any, seen: int) -> None:
+        """Memory changes from the review that runs after the answer, shown while the chat stays open."""
+        index = 0
+        async for event in turn.events():
+            index += 1
+            if index > seen and event["type"] == "memory" and self.session_id == turn.session_id:
+                await self.add(memory_note(event["change"]))
+
     async def handle(self, event: dict[str, Any]) -> None:
         kind = event["type"]
         if kind == "turn.start" or kind == "turn.route":
-            self._route = (event["provider"], event["model"])
+            self._route, self._reported = (event["provider"], event["model"]), ""
+        elif kind == "turn.model":
+            self._reported = event["model_name"]
         elif kind == "text.delta":
             await self.end_thinking()
             if self._answer is None:
                 self._answer = await self.add(Markdown(""))
                 self._stream = Markdown.get_stream(self._answer)
                 self._last_answer = ""
+                self._live.append("")
             self._last_answer += event["text"]
+            self._live[-1] += event["text"]
             if self._spoken is not None:
                 self._spoken.feed(event["text"])
             await self._stream.write(event["text"])
@@ -637,8 +767,11 @@ class JarvisApp(App[None]):
                 card.arguments = event["input"]
             if kind == "approval.request":
                 card.state, card.approval = "waiting", event
-                card.focus()
-                card.scroll_visible()
+                if self.following():
+                    card.focus()
+                    card.scroll_visible()
+                else:  # the user is reading further up: do not move the view, or take y and n unseen
+                    self._unseen_approval = card
                 self.bell()
             card.refresh_body()
         elif kind == "tool.input.delta" and event["id"] in self.tools:
@@ -663,9 +796,12 @@ class JarvisApp(App[None]):
         elif kind == "turn.steer":
             await self.end_answer()
             await self.end_thinking()
+            self._live = []  # the reply up to here is saved now
             if event.get("origin") == "goal":
                 await self.add(goal_note(event["content"]))  # written by Jarvis, not by the user
                 return
+            if event.get("origin") == "session":
+                return  # a session's report: the child_report event shows it
             if self.steering:
                 self.steering.pop(0)
             self.show_queue()
@@ -679,8 +815,14 @@ class JarvisApp(App[None]):
             self._usage, self._ctx = event["usage"], event["context"]
         elif kind == "notice":
             await self.add(Note(event["text"], event["level"]))
+        elif kind == "memory":
+            await self.add(memory_note(event["change"]))
+        elif kind == "child_report":
+            first = (event.get("report") or "").strip().splitlines()[:1]
+            await self.add(Note(f"Report from the session {event.get('title', '')}: " + (first[0][:200] if first else "no answer.")))
         elif kind == "turn.end":
             await self.end_answer()
+            self._live = []
             if self._spoken is not None:
                 self._spoken.stop() if event["reason"] == "cancelled" else self._spoken.finish()
             await self.end_thinking()
@@ -720,8 +862,11 @@ class JarvisApp(App[None]):
     # --- status --------------------------------------------------------
 
     def refresh_status(self) -> None:
+        self.attend_approval()
         chat = self.services.settings.chat
-        route = "/".join(self._route) if self._route else "no model"
+        route = "no model"
+        if self._route:
+            route = f"{self._route[0]} · {self._reported or self.services.registry.known_name(*self._route)}"
         parts = [route, self.overrides.get("permission_mode") or chat["permission_mode"]]
         effort = self.overrides.get("effort") or chat["effort"]
         if effort:
@@ -738,6 +883,8 @@ class JarvisApp(App[None]):
             left = f"[$primary]{spinner}[/] {busy} · {escape(left)}"
         else:
             left = escape(left)
+        if not self.following():
+            left = f"[$primary]↓[/] scrolled up · ctrl+end returns · {left}"
         if self._dictation:
             doing = "listening · ctrl+t stops" if self._dictation == "listening" else "transcribing"
             left = f"[$primary]●[/] {doing} · {left}"
@@ -754,7 +901,7 @@ class JarvisApp(App[None]):
                     "/model": self.action_pick_model, "/mode": self.cmd_mode, "/effort": self.cmd_effort,
                     "/persona": self.cmd_persona, "/compact": self.cmd_compact, "/undo": self.cmd_undo, "/rewind": self.cmd_rewind,
                     "/context": self.cmd_context,
-                    "/providers": self.cmd_providers, "/memory": self.cmd_memory, "/copy": self.cmd_copy,
+                    "/providers": self.cmd_providers,
                     "/theme": self.cmd_theme, "/quit": self.cmd_quit, "/exit": self.cmd_quit, "/usage": self.cmd_usage,
                     "/side": self.cmd_side, "/voice": self.cmd_voice}
         if name == "/cwd":
@@ -763,8 +910,12 @@ class JarvisApp(App[None]):
             await self.cmd_project(argument)
         elif name == "/remember":
             await self.cmd_remember(argument)
+        elif name == "/memory":
+            await self.cmd_memory(argument)
         elif name == "/goal":
             await self.cmd_goal(argument)
+        elif name == "/copy":
+            await self.cmd_copy(argument)
         elif name in handlers:
             result = handlers[name]()
             if asyncio.iscoroutine(result):
@@ -777,6 +928,8 @@ class JarvisApp(App[None]):
     async def cmd_help(self) -> None:
         lines = "\n".join(f"[bold]{name:<11}[/] [dim]{about}[/]" for name, about in COMMANDS.items())
         keys = ("[dim]Enter sends · Ctrl+J new line · Tab completes a command · Up recalls · Esc stops a turn\n"
+                "PgUp/PgDn scroll a page · Shift+Up/Down scroll a line · Ctrl+Home/End jump to the top or bottom\n"
+                "With an empty message box, Home/End jump too\n"
                 "Ctrl+T dictates a message: speak, then pause or press Ctrl+T again\n"
                 "On a tool call: y allow · a always · n deny · Enter opens the output[/]")
         await self.add(Static(markup(f"{lines}\n\n{keys}")))
@@ -792,7 +945,7 @@ class JarvisApp(App[None]):
         if self.busy():
             return
         rows = [(s["title"] or "Untitled", s["id"], f"{time.strftime('%d %b %H:%M', time.localtime(s['updated_at']))} · "
-                 f"{s.get('model') or ''}") for s in self.services.store.sessions()
+                 f"{self.services.registry.known_name(s.get('provider'), s.get('model'))}") for s in self.services.store.sessions()
                 if s.get("message_count") and not s["state"].get("side_of")]
         if not rows:
             self.run_worker(self.add(Note("There are no earlier chats.")), exclusive=False)
@@ -813,10 +966,10 @@ class JarvisApp(App[None]):
 
         async def load(row: dict[str, Any]) -> list[tuple[str, Any, str]]:
             try:
-                models = await asyncio.wait_for(self.services.registry.get(row["id"]).list_models(), 20)
+                models = await asyncio.wait_for(self.services.registry.models(row["id"]), 25)
             except (ProviderError, asyncio.TimeoutError):
                 return []
-            return [(f"{row['label']} / {model.label or model.id}", (row["id"], model.id), model.id) for model in models]
+            return [(f"{row['label']} / {model.name}", (row["id"], model.id), model.id) for model in models]
 
         rows = [item for group in await asyncio.gather(*(load(row) for row in ready)) for item in group]
         await note.remove()
@@ -827,7 +980,7 @@ class JarvisApp(App[None]):
 
     def _picked_model(self, route: tuple[str, str] | None) -> None:
         if route:
-            self._route = route
+            self._route, self._reported = route, ""
             self.overrides.pop("provider", None)
             self.overrides.pop("model", None)
             self.services.settings.set_chat(provider=route[0], model=route[1])
@@ -958,13 +1111,23 @@ class JarvisApp(App[None]):
         if not report["limits"]:
             lines.append("[dim]No subscription has reported its limits yet. They appear after the first turn.[/]")
         for row in report["totals"][:8]:
-            lines.append(f"[dim]{escape(row['provider'])}/{escape(row['model'])}  {row['turns']} turns · "
+            lines.append(f"[dim]{escape(row['provider'])} · {escape(row['model_name'])}  {row['turns']} turns · "
                          f"{tokens(row['input'] + row['cache_read'] + row['cache_write'])} in · {tokens(row['output'])} out[/]")
         await self.add(Static(markup("\n".join(lines))))
 
-    async def cmd_memory(self) -> None:
-        text = self.services.memory.prompt() or "Nothing saved yet."
-        await self.add(Markdown(text))
+    async def cmd_memory(self, argument: str = "") -> None:
+        from ..runtime.memory import MemoryError_, describe
+        if argument != "undo":
+            await self.add(Markdown(self.services.memory.prompt() or "Nothing saved yet."))
+            return
+        changes = [row for row in self.services.memory.changes(session_id=self.session_id) if not row.get("undone")]
+        if not self.session_id or not changes:
+            await self.add(Note("This chat made no memory change to undo."))
+            return
+        try:
+            await self.add(Note(f"Undone. {describe(self.services.memory.undo(changes[0]['id']))}"))
+        except MemoryError_ as exc:
+            await self.add(Note(str(exc), "error"))
 
     async def cmd_goal(self, argument: str) -> None:
         if self.session_id is None:
@@ -1043,10 +1206,31 @@ class JarvisApp(App[None]):
         self.cwd = project["path"]
         await self.action_new_chat()
 
-    async def cmd_copy(self) -> None:
-        if self._last_answer:
-            self.copy_to_clipboard(self._last_answer)
-            await self.add(Note("Copied the last answer."))
+    async def cmd_copy(self, argument: str) -> None:
+        entries = copying.conversation(self.services.store.messages(self.session_id)) if self.session_id else []
+        live = "\n\n".join(self._live).strip("\n")
+        if live:
+            copying.add(entries, "assistant", live)
+        if argument.lower() == "list":
+            lines = [f"[bold]{number:>3}[/]  {speaker:<7}[dim]{escape(preview)}[/]"
+                     for number, speaker, preview in copying.listing(entries)]
+            self.transcript.scroll_end(animate=False)
+            await self.add(Static(markup("\n".join(lines))) if lines else Note("There is nothing to copy yet."))
+            return
+        try:
+            chosen = copying.select(entries, argument)
+        except copying.CopyError as exc:
+            self.notify(str(exc), severity="warning", markup=False)
+            await self.add(Note(str(exc), "warning"))
+            return
+        # Both ways: OSC 52 reaches your own machine over SSH, and a system program covers terminals without it.
+        self.copy_to_clipboard(chosen.text)
+        copied = await asyncio.to_thread(self.system_copy, chosen.text)
+        size = f"{len(chosen.text):,} character{'' if len(chosen.text) == 1 else 's'}"
+        message = f"Copied {chosen.label} ({size})."
+        if not copied:
+            message = f"Sent {chosen.label} ({size}) to the terminal. If paste is empty, the terminal blocks copying."
+        self.notify(message, markup=False)  # a toast shows even when the view is scrolled up
 
     def cmd_theme(self) -> None:
         theme = LIGHT if self.theme == "jarvis" else DARK

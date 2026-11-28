@@ -185,3 +185,169 @@ async def test_side_command_opens_one_side_chat_and_goes_back(services, tmp_path
         await type_and_send(pilot, "/side")
         await pilot.pause(0.1)
         assert app.session_id == side
+
+
+async def waiting_for(pilot, condition):
+    for _ in range(100):
+        await pilot.pause(0.02)
+        if condition():
+            return True
+    return False
+
+
+async def test_typing_a_slash_shows_the_commands_and_tab_completes_the_highlighted_one(services, tmp_path):
+    app = app_with(services, tmp_path, [])
+    async with app.run_test(size=(100, 30)) as pilot:
+        menu = app.query_one("#commands")
+        assert not menu.display
+        await pilot.press("slash", "c", "o")
+        assert menu.display and [option.id for option in menu.options] == ["/compact", "/context", "/copy"]
+        await pilot.press("down", "down", "tab")
+        assert app.composer.text == "/copy " and not menu.display and app.focused is app.composer
+
+
+async def test_enter_completes_a_partial_command_and_escape_closes_the_list(services, tmp_path):
+    app = app_with(services, tmp_path, [])
+    async with app.run_test(size=(100, 30)) as pilot:
+        menu = app.query_one("#commands")
+        await pilot.press("slash", "t", "h")
+        await pilot.press("enter")
+        assert app.composer.text == "/theme "
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.theme == "jarvis-light" and app.composer.text == ""
+        await pilot.press("slash")
+        await pilot.press("escape")
+        assert not menu.display and app.composer.text == "/"
+
+
+async def test_recalling_a_command_from_history_keeps_up_and_down_for_history(services, tmp_path):
+    app = app_with(services, tmp_path, [])
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.composer.sent[:] = ["first", "/theme"]
+        app.composer._cursor = 2
+        await pilot.press("up")
+        await pilot.pause()
+        assert app.composer.text == "/theme" and not app.query_one("#commands").display
+        await pilot.press("up")
+        assert app.composer.text == "first"
+
+
+async def test_copy_command_puts_the_selection_on_both_clipboards(services, tmp_path):
+    app = app_with(services, tmp_path, [say("Run:\n\n```sh\nls\n```")])
+    copied = []
+    app.system_copy = lambda text: copied.append(text) or True
+    async with app.run_test(size=(100, 30)) as pilot:
+        await type_and_send(pilot, "how")
+        await settle(pilot)
+        app.submit("/copy code")
+        assert await waiting_for(pilot, lambda: copied == ["ls"])
+        assert app.clipboard == "ls"
+        app.submit("/copy 1")
+        assert await waiting_for(pilot, lambda: copied[-1] == "how")
+        app.submit("/copy 9")
+        assert await waiting_for(pilot, lambda: any("1 to 2" in str(n.render()) for n in app.query(Note)))
+        assert len(copied) == 2
+
+
+async def test_copy_during_a_turn_takes_the_reply_as_far_as_it_has_arrived(services, tmp_path):
+    import asyncio
+    gate = asyncio.Event()
+
+    async def hang(request):
+        await gate.wait()
+
+    app = app_with(services, tmp_path, [[ev.text_delta("Half a reply"), hang]])
+    copied = []
+    app.system_copy = lambda text: copied.append(text) or True
+    async with app.run_test(size=(100, 30)) as pilot:
+        await type_and_send(pilot, "go")
+        assert await waiting_for(pilot, lambda: app._last_answer == "Half a reply")
+        app.submit("/copy")
+        assert await waiting_for(pilot, lambda: copied == ["Half a reply"])
+        gate.set()
+        await settle(pilot)
+
+
+LONG = "".join(f"line {number}\n\n" for number in range(80))
+
+
+async def test_the_transcript_scrolls_from_the_keyboard_and_holds_while_a_reply_streams(services, tmp_path):
+    import asyncio
+    gate = asyncio.Event()
+
+    async def hang(request):
+        await gate.wait()
+
+    async def hang_again(request):
+        await again.wait()
+
+    again = asyncio.Event()
+    app = app_with(services, tmp_path, [[ev.text_delta(LONG), hang, ev.text_delta(LONG), hang_again,
+                                         ev.text_delta(LONG)]])
+    async with app.run_test(size=(100, 30)) as pilot:
+        view = app.transcript
+        at_bottom = lambda: view.max_scroll_y > 0 and view.scroll_y >= view.max_scroll_y  # noqa: E731
+        await type_and_send(pilot, "talk")
+        assert await waiting_for(pilot, at_bottom)
+        await pilot.press("pageup")
+        await pilot.pause(0.1)
+        held, length = view.scroll_y, view.max_scroll_y
+        assert held < length
+        await pilot.press("shift+up")
+        await pilot.pause(0.1)
+        assert view.scroll_y == held - 1
+        await pilot.press("shift+down")
+        await pilot.pause(0.1)
+        gate.set()  # more of the reply arrives: the view stays where the user left it
+        assert await waiting_for(pilot, lambda: view.max_scroll_y > length)
+        await pilot.pause(0.1)
+        assert view.scroll_y == held
+        await pilot.press("home")
+        await pilot.pause(0.1)
+        assert view.scroll_y == 0
+        await pilot.press("end")
+        await pilot.pause(0.1)
+        length = view.max_scroll_y
+        assert at_bottom()
+        again.set()  # back at the bottom: the view follows the reply again
+        await settle(pilot)
+        assert await waiting_for(pilot, lambda: view.max_scroll_y > length and at_bottom())
+
+
+async def test_home_and_end_edit_a_draft_and_do_not_scroll(services, tmp_path):
+    app = app_with(services, tmp_path, [say(LONG)])
+    async with app.run_test(size=(100, 30)) as pilot:
+        await type_and_send(pilot, "talk")
+        await settle(pilot)
+        await pilot.pause(0.1)
+        bottom = app.transcript.scroll_y
+        app.composer.load_text("draft")
+        app.composer.move_cursor(app.composer.document.end)
+        await pilot.press("home")
+        assert app.composer.cursor_location == (0, 0) and app.transcript.scroll_y == bottom
+
+
+async def test_an_approval_does_not_pull_a_scrolled_up_view_down(services, tmp_path):
+    import asyncio
+    gate = asyncio.Event()
+
+    async def hang(request):
+        await gate.wait()
+
+    app = app_with(services, tmp_path, [[ev.text_delta(LONG), hang, *call("t1", "bash", {"command": "mkdir x"})],
+                                        say("Made.")])
+    async with app.run_test(size=(100, 30)) as pilot:
+        await type_and_send(pilot, "go")
+        assert await waiting_for(pilot, lambda: app.transcript.max_scroll_y > 40)
+        await pilot.press("home")
+        await pilot.pause(0.1)
+        gate.set()
+        assert await waiting_for(pilot, lambda: app.tools.get("t1") and app.tools["t1"].state == "waiting")
+        await pilot.pause(0.4)
+        assert app.transcript.scroll_y == 0 and app.focused is app.composer  # no blind y or n
+        await pilot.press("end")
+        assert await waiting_for(pilot, lambda: app.focused is app.tools["t1"])
+        await pilot.press("y")
+        await settle(pilot)
+        assert app.tools["t1"].state == "ok"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import mimetypes
 import os
 from contextlib import asynccontextmanager
@@ -21,16 +22,22 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from .. import __version__
 from ..llm import ProviderError
 from ..llm.catalog import BY_ID, flag
-from ..runtime import computer, media
+from ..runtime import computer, local_voice, media
 from ..runtime.agent import Agent, Turn
 from ..runtime.config import EFFORTS, PERMISSION_MODES, ConfigError
 from ..runtime.memory import MemoryError_
-from ..runtime.projects import ProjectError
+from ..runtime.projects import ProjectError, git_branch
 from ..runtime.projects import normal as normal_path
+from ..runtime.prompts import system_prompt
 from ..runtime.services import Services
+from . import terminal as pty_terminal
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-_PRIVATE_READS = ("/api/fs/", "/api/projects")
+_LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}  # the terminal accepts connections from these only
+_TREE_SKIP = {".git", ".DS_Store", "node_modules", "__pycache__", ".venv"}
+_READ_MAX = 512 * 1024  # the file viewer shows this much of a file
+_TREE_MAX = 2000  # entries of one folder the file tree lists
+_PRIVATE_READS = ("/api/fs/", "/api/projects", "/api/info")
 _IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 _MAX_UPLOAD = 25 * 1024 * 1024
 _SECTIONS = {"voice": ("stt", "tts", "voice", "wake_word"), "media": ("image",), "knowledge": ("embeddings",),
@@ -141,7 +148,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         for socket in list(sockets):
             asyncio.ensure_future(_send(socket, payload))
 
-    agent.on_session_change = lambda session: broadcast({"type": "session", "session": _public_session(session)})
+    agent.on_session_change = lambda session: broadcast({"type": "session", "session": _public_session(session, agent, services)})
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -162,10 +169,15 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
 
     # --- state and settings ----------------------------------------------------
 
+    async def chat_settings() -> dict[str, Any]:
+        """The saved chat defaults, with the name of the chosen model."""
+        chat = services.settings.chat
+        return {**chat, "model_name": await services.registry.model_name(chat["provider"], chat["model"])}
+
     @app.get("/api/state")
     async def state():
         return {
-            "version": __version__, "cwd": default_cwd, "chat": services.settings.chat,
+            "version": __version__, "cwd": default_cwd, "chat": await chat_settings(),
             "providers": await services.registry.overview(), "personas": services.personas(),
             "modes": list(PERMISSION_MODES), "efforts": list(EFFORTS),
             "capabilities": media.capabilities(services.registry), "sections": _sections(services),
@@ -193,7 +205,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             services.settings.set_chat(**body)
         except ConfigError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return services.settings.chat
+        return await chat_settings()
 
     @app.put("/api/settings/{section}")
     async def set_section(section: str, body: dict[str, Any]):
@@ -220,7 +232,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     @app.get("/api/providers/{provider_id}/models")
     async def models(provider_id: str):
         provider = services.registry.get(provider_id)
-        found = await provider.list_models()
+        found = await services.registry.models(provider_id)
         return {"models": [model.to_dict() for model in found], "default": await provider.default_model()}
 
     @app.put("/api/providers/{provider_id}")
@@ -252,10 +264,13 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
 
     @app.get("/api/sessions")
     async def sessions(q: str = "", project: str | None = None):
-        # A side chat belongs to its chat and is opened from it, so it is not in the list.
+        # A side chat and a session another chat started belong to that chat and show under it, not in the list.
         cwd = normal_path(project) if project else None
-        return {"sessions": [_public_session(s, agent) for s in services.store.sessions(q, cwd=cwd)
-                             if not s["state"].get("side_of")]}
+        # Archived chats come too, with their own limit: the web UI shows them in a group of their own.
+        # A side chat and a session another chat started show under that chat, not in the list.
+        found = services.store.sessions(q, cwd=cwd) + services.store.sessions(q, cwd=cwd, archived=True)
+        return {"sessions": [_public_session(s, agent, services) for s in found
+                             if not s["state"].get("side_of") and not s["state"].get("parent")]}
 
     @app.post("/api/sessions")
     async def create_session(body: dict[str, Any] | None = None):
@@ -264,14 +279,14 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             raise HTTPException(400, "That folder does not exist.")
         if (body or {}).get("cwd"):
             services.projects.touch(folder)  # a chat started in a project is a use of it
-        return _public_session(services.store.create_session(cwd=normal_path(folder)), agent)
+        return _public_session(services.store.create_session(cwd=normal_path(folder)), agent, services)
 
     @app.get("/api/sessions/{session_id}")
     async def session(session_id: str):
         found = services.store.session(session_id)
         if found is None:
             raise HTTPException(404, "No such chat.")
-        return {"session": _public_session(found, agent), "messages": services.store.messages(session_id)}
+        return {"session": _public_session(found, agent, services), "messages": _named(services, services.store.messages(session_id))}
 
     @app.get("/api/sessions/{session_id}/file")
     async def session_file(session_id: str, path: str, request: Request):
@@ -293,13 +308,25 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         if services.store.session(session_id) is None:
             raise HTTPException(404, "No such chat.")
         fields = {key: str(body[key]) for key in ("title", "cwd") if body.get(key)}
+        marks = {key: body[key] for key in ("pinned", "unread", "archived") if key in body}
+        if not all(isinstance(value, bool) for value in marks.values()):
+            raise HTTPException(400, "pinned, unread and archived must be true or false.")
+        if "section_id" in body:  # null takes the chat out of its section
+            if body["section_id"] is not None and not isinstance(body["section_id"], str):
+                raise HTTPException(400, "section_id must be the id of a section, or null.")
+            marks["section_id"] = body["section_id"]
         if "cwd" in fields and not Path(fields["cwd"]).expanduser().is_dir():
             raise HTTPException(400, "That folder does not exist.")
         if "goal" in body:  # a goal keeps Jarvis working until it is met; null clears it
             current = services.store.session(session_id)
             fields["state"] = {**current["state"], "goal": str(body["goal"]).strip() or None if body["goal"] else None}
-        services.store.update_session(session_id, **fields)
-        return _public_session(services.store.session(session_id), agent)
+        try:
+            services.store.mark_session(session_id, **marks)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if fields:  # a mark alone must not move the chat in the list
+            services.store.update_session(session_id, **fields)
+        return _public_session(services.store.session(session_id), agent, services)
 
     @app.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str):
@@ -308,8 +335,14 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         parent = services.store.session(state["side_of"]) if state.get("side_of") else None
         if parent and parent["state"].get("side") == session_id:
             services.store.update_session(parent["id"], state={k: v for k, v in parent["state"].items() if k != "side"})
+        starter = services.store.session(state["parent"]) if state.get("parent") else None
+        if starter:
+            children = [child for child in starter["state"].get("children") or [] if child != session_id]
+            services.store.update_session(starter["id"], state={**starter["state"], "children": children})
+            agent.changed(starter["id"])
         ok = False
-        for target in [session_id, state.get("side")]:  # the side chat goes with its chat
+        # The side chat and the sessions this chat started go with it.
+        for target in [session_id, state.get("side"), *(state.get("children") or [])]:
             if not target:
                 continue
             turn = agent.active(target)
@@ -326,7 +359,25 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         copy = agent.side_chat(session_id)
         if copy is None:
             raise HTTPException(404, "No such chat.")
-        return _public_session(copy, agent)
+        return _public_session(copy, agent, services)
+
+    @app.post("/api/sessions/{session_id}/duplicate")
+    async def duplicate_session(session_id: str):
+        """Fork: a new chat in the list that starts with a copy of this chat's messages."""
+        source = services.store.session(session_id)
+        if source is None:
+            raise HTTPException(404, "No such chat.")
+        copy = services.store.fork_session(session_id, title=f"{source['title'] or 'New chat'} (fork)")
+        return _public_session(copy, agent, services)
+
+    @app.post("/api/sessions/{session_id}/stop")
+    async def stop_session(session_id: str):
+        """Stop the running turn of a chat, for example a session another chat started."""
+        turn = agent.active(session_id)
+        if turn:
+            turn.cancel()
+            await turn.wait()
+        return {"ok": bool(turn)}
 
     @app.post("/api/sessions/{session_id}/undo")
     async def undo(session_id: str):
@@ -362,6 +413,23 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             raise HTTPException(409, "Wait for the current turn to finish.")
         return {"message": await agent.compact(session_id)}
 
+    # --- sections of the chat list --------------------------------------------
+
+    @app.get("/api/sections")
+    async def sections():
+        return {"sections": services.store.sections()}
+
+    @app.post("/api/sections")
+    async def create_section(body: dict[str, Any]):
+        try:
+            return services.store.create_section(str(body.get("name") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.delete("/api/sections/{section_id}")
+    async def delete_section(section_id: str):
+        return {"ok": services.store.delete_section(section_id)}
+
     # --- projects and folders --------------------------------------------------
 
     @app.get("/api/projects")
@@ -379,6 +447,114 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     async def remove_project(path: str):
         """Take a project off the list. Its chats and the folder itself stay as they are."""
         return {"ok": services.projects.remove(path)}
+
+    @app.delete("/api/projects/recent")
+    async def dismiss_project(path: str):
+        """Take a project off the recent list on the home screen. It stays in the chat list."""
+        return {"ok": services.projects.dismiss(path)}
+    def roots() -> list[Path]:
+        """The folders the Files pane may show: the start folder, the projects and the folders chats work in."""
+        paths = {default_cwd, *(row["path"] for row in services.projects.list()), *services.store.chat_folders()}
+        found = []
+        for path in paths:
+            try:
+                found.append(Path(path).expanduser().resolve())
+            except (OSError, RuntimeError):
+                continue
+        return found
+
+    def inside_root(root: str, path: str = "") -> tuple[Path, Path]:
+        """(root, target) when the root is a known folder and the target is in it. Else 404, the same for all."""
+        if not root or "\0" in root or "\0" in path:
+            raise HTTPException(404, "No such file.")
+        try:
+            base = Path(root).expanduser().resolve()
+            target = (base / path).resolve() if path else base
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(404, "No such file.") from exc
+        if base not in roots() or not target.is_relative_to(base):
+            raise HTTPException(404, "No such file.")
+        return base, target
+
+    @app.get("/api/fs/tree")
+    async def file_tree(root: str, path: str = ""):
+        """One folder of a project, for the Files pane: folders first, then files, sorted by name."""
+        base, folder = inside_root(root, path)
+        if not folder.is_dir():
+            raise HTTPException(404, "No such folder.")
+        entries = []
+        try:
+            with os.scandir(folder) as found:
+                for entry in found:
+                    if entry.name in _TREE_SKIP:
+                        continue
+                    try:
+                        is_dir = entry.is_dir()
+                        size = None if is_dir else entry.stat().st_size
+                    except OSError:
+                        continue
+                    entries.append({"name": entry.name, "path": str((folder / entry.name).relative_to(base)),
+                                    "dir": is_dir, "size": size})
+        except PermissionError as exc:
+            raise HTTPException(403, "Your account has no permission to read that folder.") from exc
+        entries.sort(key=lambda item: (not item["dir"], item["name"].casefold()))
+        return {"root": str(base), "path": "" if folder == base else str(folder.relative_to(base)),
+                "entries": entries[:_TREE_MAX], "more": max(0, len(entries) - _TREE_MAX)}
+
+    @app.get("/api/fs/read")
+    async def read_file(root: str, path: str):
+        """The text of a file in a project, for the file viewer. A binary file is reported, not sent."""
+        _, target = inside_root(root, path)
+        if not target.is_file():
+            raise HTTPException(404, "No such file.")
+        try:
+            size = target.stat().st_size
+            with target.open("rb") as handle:
+                data = handle.read(_READ_MAX)
+        except OSError as exc:
+            raise HTTPException(403, "That file cannot be read.") from exc
+        if b"\0" in data[:8192]:
+            return {"path": path, "size": size, "binary": True, "text": "", "truncated": False}
+        return {"path": path, "size": size, "binary": False, "text": data.decode("utf-8", errors="replace"),
+                "truncated": size > _READ_MAX}
+
+    @app.get("/api/info")
+    async def info(session: str = "", folder: str = ""):
+        """The info panel: where the chat works, how full its context is, and the connectors.
+
+        The context breakdown is an estimate (about 4 characters to a token) except ``used`` and ``window``,
+        which the provider reported after the last turn.
+        """
+        found = services.store.session(session) if session else None
+        cwd = (found or {}).get("cwd") or folder or default_cwd
+        context = ((found or {}).get("state") or {}).get("context") or {}
+        tokens = lambda text: len(text) // 4  # noqa: E731
+        memory = tokens((services.memory.prompt() or "") + (services.skills.prompt() or ""))
+        system = max(0, tokens(system_prompt(services, services.settings.chat["persona"], cwd)) - memory)
+        tool_rows = [{"name": tool.name, "description": tool.description, "parameters": tool.parameters}
+                     for tool in services.tools(session or None)]
+        tool_tokens = tokens(json.dumps(tool_rows))
+        used = context.get("used")
+        fixed = system + tool_tokens + memory
+        if used and used >= fixed:
+            messages = used - fixed
+        else:  # no total yet, or one that left parts out: estimate the conversation from its text
+            messages = tokens(json.dumps([m["content"] for m in services.store.messages(session)])) if found else 0
+        window = context.get("window")
+        if not window and found and found.get("provider"):
+            setting = services.settings.provider(found["provider"]).get("context_window")
+            window = setting if isinstance(setting, int) else None
+        folder_path = Path(cwd)
+        project = next((row for row in services.projects.list() if row["path"] == cwd), None)
+        return {
+            "folder": cwd, "project": project["name"] if project else None,
+            "branch": git_branch(folder_path) if folder_path.is_dir() else None,
+            "provider": (found or {}).get("provider"), "model": (found or {}).get("model"),
+            "context": {"used": used, "window": window, "measured": bool(used),
+                        "parts": {"messages": messages, "system": system, "tools": tool_tokens, "memory": memory}},
+            "connectors": [{"name": row["name"], "ready": row["ready"], "tools": row["tools"], "error": row["error"]}
+                           for row in services.connectors.status()],
+        }
 
     @app.get("/api/fs/dirs")
     async def folders(path: str | None = None):
@@ -401,6 +577,18 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         except MemoryError_ as exc:
             raise HTTPException(400, str(exc)) from exc
         return await memory()
+
+    @app.get("/api/memory/changes")
+    async def memory_changes(limit: int = 50):
+        """The newest memory changes first, with where each came from: chat, review or user."""
+        return {"changes": services.memory.changes(max(1, min(limit, 300)))}
+
+    @app.post("/api/memory/changes/{change_id}/undo")
+    async def undo_memory_change(change_id: str):
+        try:
+            return {"change": services.memory.undo(change_id)}
+        except MemoryError_ as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.get("/api/skills")
     async def skills():
@@ -482,6 +670,35 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
                          "env": sorted((entry.get("env") or {}).keys()), "headers": sorted((entry.get("headers") or {}).keys()),
                          "ready": bool(state.get("ready")), "tools": state.get("tools", 0), "error": state.get("error", "")})
         return {"connectors": rows, "tool_names": [tool.name for tool in services.connectors.tools()]}
+
+    @app.get("/api/connectors/builtin")
+    async def builtin_connectors():
+        """Connectors that ship with Jarvis and are set up from the command line. No token is ever sent."""
+        from ..integrations import google as workspace
+        from ..integrations import telegram as bot
+
+        has_token = bool(bot.bot_token(services.settings))
+        users = len(bot.allowed_users(services.settings.section("telegram")))
+        if not has_token:
+            telegram = ("off", "Connect a bot that you make with @BotFather.", "jarvis telegram setup")
+        elif not users:
+            telegram = ("attention", "A bot token is set, but nobody is on the allow list.", "jarvis telegram setup")
+        else:
+            telegram = ("ready", f"Set up for {users} {'person' if users == 1 else 'people'}. Start the bot to use it.",
+                        "jarvis telegram run")
+        found = await asyncio.to_thread(workspace.google_state, 10)
+        state = "ready" if found.state == "ready" else "off" if found.state == "missing" else "attention"
+        guide = "https://github.com/rezaulhreza/jarvis/blob/main/docs/"
+        return {"connectors": [
+            {"id": "telegram", "label": "Telegram", "description": "Talk to Jarvis from Telegram.",
+             "state": telegram[0], "message": telegram[1], "command": telegram[2], "services": [],
+             "guide": guide + "telegram.md"},
+            {"id": "google_workspace", "label": "Google Workspace",
+             "description": "Use Gmail, Calendar, Drive, Docs, Sheets and more.",
+             "state": state, "message": found.message, "services": list(found.services),
+             "command": "jarvis google status" if state == "ready" else "jarvis google setup",
+             "guide": workspace.GOOGLE_GUIDE},
+        ]}
 
     @app.put("/api/connectors/{name}")
     async def save_connector(name: str, body: dict[str, Any]):
@@ -580,6 +797,21 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
                                       file.content_type or "audio/webm", language)
         return {"text": text}
 
+    @app.get("/api/voice/local")
+    async def local_voice_status():
+        """The built-in voice: its state, its size on disk and the download in progress."""
+        return await asyncio.to_thread(local_voice.status, services.settings.section("voice"))
+
+    @app.post("/api/voice/local/{action}")
+    async def local_voice_action(action: str):
+        if action not in _VOICE_ACTIONS:
+            raise HTTPException(404, "Unknown voice action.")
+        try:
+            await asyncio.to_thread(_voice_action, action, services.settings.section("voice"))
+        except local_voice.VoiceError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return await local_voice_status()
+
     @app.post("/api/voice/speak")
     async def speak(body: dict[str, Any]):
         text = str(body.get("text") or "").strip()
@@ -641,7 +873,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
                             services.projects.touch(folder)  # a chat started in a project is a use of it
                         created = services.store.create_session(cwd=normal_path(folder) if folder else default_cwd)
                         session_id = created["id"]
-                        await _send(socket, {"type": "session", "session": _public_session(created, agent),
+                        await _send(socket, {"type": "session", "session": _public_session(created, agent, services),
                                              "request_id": message.get("request_id")})
                     overrides = {key: message[key] for key in ("provider", "model", "effort", "permission_mode", "persona")
                                  if message.get(key)}
@@ -677,6 +909,54 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             sockets.discard(socket)
             for task in followers.values():
                 task.cancel()
+
+    @app.websocket("/ws/terminal")
+    async def terminal(socket: WebSocket, cwd: str = "", cols: int = 80, rows: int = 24):
+        """The user's shell in a pseudo-terminal. Only for a page on this machine, from this machine."""
+        if not _origin_allowed(socket.headers.get("origin"), socket.headers.get("host")) \
+                or not socket.client or socket.client.host not in _LOOPBACK:
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        if not pty_terminal.SUPPORTED:
+            await _send(socket, {"type": "exit", "message": "The terminal needs macOS or Linux."})
+            await socket.close()
+            return
+        folder = default_cwd
+        if cwd:
+            try:
+                folder = str(inside_root(cwd)[1])
+            except HTTPException:
+                pass  # not a known folder: the start folder
+        try:
+            shell = pty_terminal.Terminal(folder, cols=cols, rows=rows)
+        except (OSError, RuntimeError) as exc:
+            await _send(socket, {"type": "exit", "message": f"The terminal could not start: {exc}"})
+            await socket.close()
+            return
+
+        async def pump() -> None:
+            async for text in shell.output():
+                if not await _send(socket, {"type": "output", "data": text}):
+                    return
+            await _send(socket, {"type": "exit", "message": "The shell exited."})
+
+        reader = asyncio.create_task(pump())
+        try:
+            while True:
+                kind, message = pty_terminal.parse(await socket.receive_json())
+                if kind == "input" and isinstance(message.get("data"), str):
+                    shell.write(message["data"])
+                elif kind == "resize":
+                    try:
+                        shell.resize(int(message.get("cols") or 80), int(message.get("rows") or 24))
+                    except (TypeError, ValueError):
+                        pass
+        except (WebSocketDisconnect, RuntimeError, ValueError):
+            pass
+        finally:
+            reader.cancel()
+            shell.close()
 
     # --- the web UI ------------------------------------------------------------
 
@@ -755,17 +1035,40 @@ def _list_folders(path: str | None) -> dict[str, Any]:
             "dirs": [{"name": name, "path": str(folder / name)} for name in names]}
 
 
-def _public_session(session: dict[str, Any] | None, agent: Agent | None = None) -> dict[str, Any]:
+def _public_session(session: dict[str, Any] | None, agent: Agent | None = None,
+                    services: Services | None = None) -> dict[str, Any]:
     session = session or {}
     state = session.get("state") or {}
     return {"id": session.get("id"), "title": session.get("title") or "New chat", "cwd": session.get("cwd"),
             "provider": session.get("provider"), "model": session.get("model"),
+            **({"model_name": services.registry.known_name(session.get("provider"), session.get("model"))}
+               if services else {}),
             "created_at": session.get("created_at"), "updated_at": session.get("updated_at"),
             "context": state.get("context"), "compacted": bool(state.get("compact")), "todos": state.get("todos") or [],
             "goal": state.get("goal"), "side_of": state.get("side_of"), "side": state.get("side"),
+            # A session another chat started: that chat's id and the session's state; on a chat, the ones it started.
+            "parent": state.get("parent"), "children": state.get("children") or [],
+            "run": agent.run_state(session) if agent and session.get("id") else state.get("run"),
+            "activity": _activity(session, agent),
             # Tokens and cost so far (llm/pricing.py totals), saved after each turn. None before the first one.
             "totals": state.get("totals"),
+            "pinned": bool(session.get("pinned")), "unread": bool(session.get("unread")),
+            "archived": bool(session.get("archived")), "section_id": session.get("section_id"),
+            "pull_requests": session.get("pull_requests") or [],
             "busy": bool(agent and session.get("id") and agent.active(session["id"]))}
+
+
+def _named(services: Services, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each answer with the name of its model. Chats saved before 1.1 have only the id."""
+    for message in messages:
+        meta = message.get("meta") or {}
+        if meta.get("model") and not meta.get("model_name"):
+            meta["model_name"] = services.registry.known_name(meta.get("provider"), meta["model"])
+    return messages
+def _activity(session: dict[str, Any], agent: Agent | None) -> str | None:
+    """What a running session another chat started does now, from its latest tool call."""
+    turn = agent.active(session["id"]) if agent and session.get("id") else None
+    return (turn.activity or None) if turn and session.get("state", {}).get("parent") else None
 
 
 def _check_route(services: Services, name: str, value: Any) -> None:
@@ -777,6 +1080,28 @@ def _check_route(services: Services, name: str, value: Any) -> None:
     if services.registry.split_route(value.strip()) is None:
         provider = value.strip().partition("/")[0]
         raise HTTPException(400, f"{name} must be a provider or provider/model. Jarvis has no provider called {provider}.")
+
+
+_VOICE_ACTIONS = ("download", "unload", "disable", "enable", "reinstall")
+
+
+def _voice_action(action: str, section: dict[str, Any]) -> None:
+    """One change to the built-in voice. Downloads run in the background; ``status`` shows their progress."""
+    if action == "unload":
+        local_voice.unload()
+    elif action == "disable":
+        local_voice.disable()
+    elif action == "enable":
+        local_voice.enable()
+        local_voice.autostart(section)
+    else:
+        local_voice.require_engine()  # before re-install deletes anything
+        if action == "reinstall":
+            local_voice.remove_models()
+            local_voice.enable()
+        elif local_voice.is_disabled():
+            raise local_voice.VoiceError(local_voice.OFF_MESSAGE)
+        local_voice.background.start()
 
 
 def _sections(services: Services) -> dict[str, dict[str, Any]]:

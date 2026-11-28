@@ -6,7 +6,7 @@
   One AI agent on your own computer, for whatever you want done.
 </p>
 
-Jarvis does research on the web, works with your files and your own documents, writes code, and remembers what it learns about you. When you turn them on, it can also work in your Chrome, use your screen, and listen and speak. It can manage your Google Calendar, and you can talk to it on Telegram from your phone.
+Jarvis does research on the web, works with your files and your own documents, writes code, and remembers what it learns about you. When you turn them on, it can also work in your Chrome, use your screen, and listen and speak. It can work with your Gmail, calendar and files in Google Workspace, and you can talk to it on Telegram from your phone.
 
 The code is small and plain, so you can read it, learn how an agent works, and build your own on top of it.
 
@@ -93,7 +93,7 @@ In `auto` mode, which is the default, Jarvis reads files, edits files in the wor
 - [Computer use](docs/computer-use.md) lets Jarvis see your screen and use the mouse and keyboard.
 - [Voice](docs/voice.md) lets you talk to Jarvis and hear its answers, with a free voice that runs on your computer.
 - [Telegram](docs/telegram.md) lets you use Jarvis from your phone.
-- [Google Calendar](docs/calendar.md) lets Jarvis read and change your calendar.
+- [Google Workspace](docs/google.md) lets Jarvis work with your mail, calendar, files and documents.
 - [Hooks](docs/hooks.md) run your own commands before and after a tool.
 - [Settings](docs/settings.md) covers the settings file, your data folder and security.
 - [Architecture](docs/architecture.md) shows how the parts fit together.

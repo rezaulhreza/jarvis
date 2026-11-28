@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { Loader2, Trash2, Upload } from 'lucide-react'
+import { Copy, Loader2, Trash2, Upload } from 'lucide-react'
 import clsx from 'clsx'
 import { api, ApiError } from '../lib/api'
 import { BUILT_IN_COMMANDS } from '../lib/commands'
-import type { Connector, Skill } from '../lib/api'
+import type { BuiltinConnector, Connector, Skill } from '../lib/api'
 import { compactNumber, count, exactTime, KIND_LABELS, relativeTime, untilTime } from '../lib/format'
 import { actions, fail, toast, useStore } from '../lib/store'
 import type { SettingsTab } from '../lib/store'
 import type { Limits, ProviderRow, UsageTotal, Workflow } from '../lib/types'
 import { Dialog } from './Dialog'
 import { WakeSetting } from './WakeWord'
+import { LocalVoiceSettings } from './LocalVoice'
 import { sampleVoice } from '../lib/voice'
 
 // One empty list while the app loads: a new array on every read would make React render again and again.
@@ -272,8 +273,9 @@ function Voice() {
   return (
     <>
       <Section title="Voice" intro={builtIn ? 'Jarvis uses its built-in voice, on this computer.'
-        : nothing ? 'To talk with Jarvis, run jarvis voice setup in a terminal. It installs a voice that runs on this computer.'
+        : nothing ? 'To talk with Jarvis, set up the voice on this computer, or set a speech server below.'
           : 'Jarvis uses the speech server set below.'}>
+        <LocalVoiceSettings />
         <WakeSetting />
         <Field label="Speech-to-text model" help={ROUTE_HELP.replace('ollama/llava', 'groq/whisper-large-v3')}>
           <SavedInput value={sections.voice.stt ?? ''} placeholder="local, or provider/model" onSave={save('voice', 'stt')} />
@@ -429,6 +431,47 @@ function Presets({ added, onAdded }: { added: string[]; onAdded: () => void }) {
   )
 }
 
+/** Telegram, Google Workspace and other connectors that ship with Jarvis. They are set up from the command line. */
+function BuiltinConnectors() {
+  const [rows, setRows] = useState<BuiltinConnector[] | null>(null)
+  useEffect(() => { api.builtinConnectors().then((data) => setRows(data.connectors), () => setRows([])) }, [])
+  if (!rows?.length) return null
+  async function copy(command: string) {
+    try {
+      await navigator.clipboard.writeText(command)
+      toast('Command copied. Run it in a terminal.')
+    } catch (error) { fail(error) }
+  }
+  return (
+    <div className="space-y-2">
+      <div className="text-[13.5px] font-medium">Built in</div>
+      {rows.map((row) => (
+        <div key={row.id} className="rounded-lg border border-line px-3.5 py-3">
+          <div className="flex items-start gap-2">
+            <span className={clsx('mt-[7px] h-2 w-2 shrink-0 rounded-full', row.state === 'ready' ? 'bg-ok' : row.state === 'attention' ? 'bg-warn' : 'bg-line-strong')} aria-hidden />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="font-medium">{row.label}</span>
+                <span className={clsx('text-[13px]', row.state === 'ready' ? 'text-ok' : 'text-muted')}>
+                  {row.state === 'ready' ? 'Ready' : row.state === 'attention' ? 'Needs setup' : 'Not set up'}
+                </span>
+              </div>
+              <div className="text-[13.5px] text-ink-2">{row.description}</div>
+              <div className="text-[13px] text-muted">{row.message}</div>
+              {row.services.length > 0 && <div className="text-[13px] text-muted">Available: {row.services.join(', ')}</div>}
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <code className="mono rounded bg-sunken px-1.5 py-0.5 text-[12.5px]">{row.command}</code>
+                <button type="button" className="icon-btn" aria-label={`Copy ${row.command}`} onClick={() => void copy(row.command)}><Copy size={14} /></button>
+                <a className="text-[13px] text-accent underline-offset-2 hover:underline" href={row.guide} target="_blank" rel="noreferrer">Guide</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function parseArgs(text: string): string[] {
   return text.match(/"[^"]*"|'[^']*'|\S+/g)?.map((part) => part.replace(/^["']|["']$/g, '')) ?? []
 }
@@ -518,9 +561,11 @@ function Connectors() {
   }
 
   return (
-    <Section title="Connectors" intro="Add MCP servers to give Jarvis more tools.">
+    <Section title="Connectors" intro="Connect Jarvis to other apps, and add MCP servers to give it more tools.">
+      <BuiltinConnectors />
       {!data ? <div className="text-muted">Loading</div> : (
         <>
+          <div className="mt-2 text-[13.5px] font-medium">MCP servers</div>
           {data.connectors.map((row) => editing === row.name ? (
             <ConnectorForm key={row.name} existing={row} onDone={() => { setEditing(null); void reload() }} />
           ) : (
@@ -919,7 +964,7 @@ function Usage() {
                 {data.totals.map((row) => (
                   <tr key={`${row.provider}/${row.model}`}>
                     <td className="px-3 py-1.5">{row.label}</td>
-                    <td className="mono px-3 py-1.5 text-[12.5px]">{row.model}</td>
+                    <td className="px-3 py-1.5" title={row.model}>{row.model_name || row.model}</td>
                     <td className="mono px-3 py-1.5 text-right text-[12.5px]">{row.turns}</td>
                     <td className="mono px-3 py-1.5 text-right text-[12.5px]" title="Includes cached input">{compactNumber(row.input + row.cache_read + row.cache_write)}</td>
                     <td className="mono px-3 py-1.5 text-right text-[12.5px]">{compactNumber(row.output)}</td>

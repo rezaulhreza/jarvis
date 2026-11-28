@@ -83,16 +83,19 @@ class Services:
 
         async def memory_tool(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
             target, action = arguments.get("target", "memory"), arguments["action"]
+            if target not in TARGETS:
+                return ToolResult("target must be user or memory.", True)
+            origin = {"source": "chat", "session_id": session_id}
             try:
                 if action == "add":
-                    return ToolResult(self.memory.add(target, arguments.get("text", "")))
-                if action == "replace":
-                    return ToolResult(self.memory.replace(target, arguments.get("old", ""), arguments.get("text", "")))
+                    return ToolResult(self.memory.add(target, arguments.get("text", ""), origin))
+                if action in ("update", "replace"):
+                    return ToolResult(self.memory.update(target, arguments.get("old", ""), arguments.get("text", ""), origin))
                 if action == "remove":
-                    return ToolResult(self.memory.remove(target, arguments.get("old", "")))
+                    return ToolResult(self.memory.remove(target, arguments.get("old", ""), origin))
             except MemoryError_ as exc:
                 return ToolResult(str(exc), True)
-            return ToolResult("action must be add, replace or remove.", True)
+            return ToolResult("action must be add, update or remove.", True)
 
         async def search_history(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
             hits = self.store.search(arguments["query"], limit=8, exclude_session=session_id)
@@ -137,14 +140,16 @@ class Services:
             return ToolResult("action must be save or delete.", True)
 
         tools = [
+            # Memory goes into every later prompt, so a write needs the same yes as a file edit.
             Tool("memory", "Save, change or remove a lasting fact. target `user` is for facts about the user "
                  "(name, preferences, projects); target `memory` is for your own notes (lessons, environment facts). "
-                 "Save only what stays true and matters in later conversations.",
-                 schema({"action": {**string, "enum": ["add", "replace", "remove"]},
+                 "Save only what stays true and matters in later conversations, as one short sentence. "
+                 "When a saved entry is wrong or out of date, update it instead of adding another.",
+                 schema({"action": {**string, "enum": ["add", "update", "remove"]},
                          "target": {**string, "enum": list(TARGETS)},
-                         "text": {**string, "description": "The new entry, one sentence"},
-                         "old": {**string, "description": "Text of the entry to replace or remove"}}, ["action", "target"]),
-                 "safe", memory_tool, hosted=True),
+                         "text": {**string, "description": "The new entry, one short sentence"},
+                         "old": {**string, "description": "Text of the entry to update or remove"}}, ["action", "target"]),
+                 "edit", memory_tool, hosted=True),
             Tool("search_history", "Search earlier conversations with the user for something said before.",
                  schema({"query": string}, ["query"]), "safe", search_history, hosted=True),
         ]

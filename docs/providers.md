@@ -84,7 +84,9 @@ jarvis config set opencode acp "opencode acp"
 
 The web API takes `PUT /api/providers/<id>` with `{"acp": ["opencode", "acp"]}`.
 
-The agent uses its own sign-in, model and tools. Its replies, thinking, tool calls and plan show in every Jarvis interface. When the agent can continue an earlier session, a chat picks up where it left off. A stopped turn stops the agent too.
+The agent uses its own sign-in and tools. Its replies, thinking, tool calls and plan show in every Jarvis interface. When the agent can continue an earlier session, a chat picks up where it left off. A stopped turn stops the agent too.
+
+The model list of an agent starts with its own choice, which leaves the model to the agent's settings. After it come the models the agent reports over the protocol. For OpenCode, Jarvis also reads `opencode models` when the session reports none. An agent that needs a sign-in or reports no models shows only its own choice. `jarvis models <id>` prints the list. A chat that changes its model starts a new session with the agent and sends the earlier messages as text.
 
 In `auto` mode the agent reads, searches and edits files without a question. Jarvis asks before it deletes a file, runs a command or does anything it does not describe. "Always allow" is remembered by Jarvis.
 

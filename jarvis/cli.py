@@ -14,6 +14,7 @@ from typing import Any
 import click
 
 from . import __version__
+from .integrations import google as workspace
 
 _ROUTE_HELP = "provider or provider/model, for example ollama/qwen3 or claude/opus"
 
@@ -70,7 +71,10 @@ def main(ctx, model, mode, effort, resume_last, session_id, prompt, folder):
     if resume_last:
         session_id = _last_session(services, cwd)
     from .tui.app import JarvisApp
-    JarvisApp(services, cwd=cwd, session_id=session_id, overrides=overrides).run()
+    app = JarvisApp(services, cwd=cwd, session_id=session_id, overrides=overrides)
+    from .runtime import local_voice
+    local_voice.autostart(services.settings.section("voice"), _voice_notices(app))
+    app.run()
     _run(services.aclose())
 
 
@@ -82,6 +86,48 @@ def main(ctx, model, mode, effort, resume_last, session_id, prompt, folder):
 def chat(message, model, mode, effort):
     """Answer one message and exit. The answer streams to stdout."""
     sys.exit(_run(_once(" ".join(message), model, mode, effort)))
+
+
+def _voice_notices(app: Any):
+    """Tell the terminal UI when the first-run voice download starts and ends."""
+    said: set[str] = set()
+
+    def tell(info: dict[str, Any]) -> None:
+        if info["state"] == "downloading":
+            key, text = "start", (f"Downloading the built-in voice ({info['download_bytes'] / 1_000_000:.0f} MB) in the "
+                                  "background. To see progress, run: jarvis voice status. To stop it: jarvis voice disable")
+        elif info["state"] == "failed":
+            key, text = "failed", f"{info['error']} Jarvis tries again at the next start."
+        elif info["installed"]:
+            key, text = "done", "The built-in voice is ready."
+        else:
+            return
+        if key not in said:
+            app.call_from_thread(app.notify, text, timeout=12, markup=False)  # raises until the app runs
+            said.add(key)
+
+    return tell
+
+
+def _download_voice_in_the_background() -> None:
+    """On a first run of the web UI, fetch the voice while the server runs, and say how it goes."""
+    from .runtime import local_voice
+
+    said: set[str] = set()
+
+    def tell(info: dict[str, Any]) -> None:
+        if info["state"] == "downloading":
+            quarter = info["download"]["done"] * 4 // max(1, info["download"]["total"])
+            key, text = str(quarter), f"Downloading the built-in voice: {quarter * 25}% done."
+        else:
+            key = info["state"]
+            text = info["error"] if key == "failed" else "The built-in voice is ready." if info["installed"] else ""
+        if text and key not in said:
+            said.add(key)
+            click.echo(text)
+
+    if local_voice.autostart(_services().settings.section("voice"), tell):
+        click.echo("Downloading the built-in voice in the background. To stop it: jarvis voice disable")
 
 
 async def _once(text: str, model: str | None, mode: str | None, effort: str | None) -> int:
@@ -151,6 +197,7 @@ def web(host, port, open_browser):
         import threading
         import webbrowser
         threading.Timer(0.8, webbrowser.open, [url]).start()
+    _download_voice_in_the_background()
     serve(host=host, port=port, cwd=os.getcwd())
 
 
@@ -173,16 +220,34 @@ def providers():
     from rich.console import Console
     from rich.table import Table
     services = _services()
-    rows = _run(_closing(services, services.registry.overview()))
+
+    async def collect():
+        rows = await services.registry.overview()
+
+        async def listed(row: dict[str, Any]) -> str:
+            """How many models a ready provider offers."""
+            if not row["ready"]:
+                return ""
+            try:
+                found = await asyncio.wait_for(services.registry.models(row["id"]), 25)
+            except Exception:  # the table must show even when one list fails
+                return "?"
+            # An agent's first entry is "its own choice", not one more model.
+            return str(len([model for model in found if model.id != "default"]) or "")
+
+        return rows, await asyncio.gather(*(listed(row) for row in rows))
+
+    rows, counts = _run(_closing(services, collect()))
     chat_settings = services.settings.chat
     table = Table(box=None, pad_edge=False, header_style="dim")
-    for column in ("", "Provider", "Id", "Kind", "Status", "Next step"):
+    for column in ("", "Provider", "Id", "Kind", "Status", "Models", "Next step"):
         table.add_column(column)
-    for row in rows:
+    for row, count in zip(rows, counts, strict=True):
         current = " ←" if row["id"] == chat_settings["provider"] else ""
         table.add_row("[green]●[/]" if row["ready"] else "[dim]○[/]", row["label"] + current, row["id"], row["kind"],
-                      row["detail"], "" if row["ready"] else f"[dim]{row['hint']}[/]")
+                      row["detail"], count, "" if row["ready"] else f"[dim]{row['hint']}[/]")
     Console().print(table)
+    click.secho("See the models with their names: jarvis models <id>", dim=True)
 
 
 @main.command()
@@ -200,7 +265,7 @@ def models(provider):
         out = []
         for row in rows:
             try:
-                found = await asyncio.wait_for(services.registry.get(row["id"]).list_models(), 30)
+                found = await asyncio.wait_for(services.registry.models(row["id"]), 30)
                 out.append((row, found, None))
             except Exception as exc:
                 out.append((row, [], getattr(exc, "message", str(exc))))
@@ -210,8 +275,10 @@ def models(provider):
         click.secho(f"{row['label']}  ({row['id']})", bold=True)
         if error:
             click.secho(f"  {error}", fg="red")
+        width = max((len(f"{row['id']}/{model.id}") for model in found), default=0)
         for model in found:
-            click.echo(f"  {row['id']}/{model.id}" + ("   default" if model.default else ""))
+            route = f"{row['id']}/{model.id}"
+            click.echo(f"  {route:<{width}}   {model.name}" + ("   default" if model.default else ""))
 
 
 @main.command()
@@ -239,7 +306,11 @@ def use(route, effort, mode, persona):
     if fields:
         services.settings.set_chat(**fields)
     chat_settings = services.settings.chat
-    model = f"{chat_settings['provider']}/{chat_settings['model'] or '(its default model)'}" if chat_settings["provider"] else "the first provider that is ready"
+    model = "the first provider that is ready"
+    if chat_settings["provider"]:
+        model = f"{chat_settings['provider']}/{chat_settings['model'] or '(its default model)'}"
+        if chat_settings["model"]:
+            model += f"  ({services.registry.known_name(chat_settings['provider'], chat_settings['model'])})"
     click.echo(f"Model: {model}\nEffort: {chat_settings['effort'] or 'default'}\n"
                f"Mode: {chat_settings['permission_mode']}\nPersona: {chat_settings['persona']}")
 
@@ -675,92 +746,121 @@ def computer_check():
         click.secho(problem, fg="yellow")
 
 
-_GWSCLI_LOGIN = ["auth", "login", "calendar"]  # the gwscli sign-in, with access to Google Calendar only
-_GWSCLI_GUIDE = "https://developers.google.com/workspace/guides/workspace-cli"
-_GWSCLI_PERSONAL = ("https://console.cloud.google.com/auth/overview/personal"
-                    "?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true")
-_CALENDAR_GUIDE = "https://github.com/rezaulhreza/jarvis/blob/main/docs/calendar.md"
+def _echo_output(found: workspace.GoogleState) -> None:
+    if found.output:
+        click.secho("gwscli auth status says:\n" + "\n".join("  " + line for line in found.output.splitlines()),
+                    dim=True)
 
 
-def _calendar_state() -> tuple[str, str, str]:
-    """Where Google Calendar through gwscli stands: (state, what to say, what gwscli printed). Changes nothing."""
-    executable = shutil.which("gwscli")
-    if executable is None:
-        return "missing", "gwscli, the Google Workspace command-line tool, is not installed.", ""
-    try:  # `gwscli auth status` shows the scopes the user granted
-        result = subprocess.run([executable, "auth", "status"], capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", stdin=subprocess.DEVNULL, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return "unknown", f"gwscli did not answer ({exc}).", ""
-    output = (result.stdout + "\n" + result.stderr).strip()
-    if result.returncode != 0:
-        return "not_signed_in", "gwscli is installed, but it is not signed in to Google.", output
-    if "calendar" not in output.lower():
-        return "no_calendar", "gwscli is signed in, but without access to the calendar.", output
-    return "ready", "gwscli is signed in with access to the calendar.", output
+def _echo_state(found: workspace.GoogleState) -> None:
+    click.echo(found.message)
+    if found.services:
+        click.echo(f"Services: {', '.join(found.services)}.")
+    _echo_output(found)
 
 
-def _echo_gwscli(output: str) -> None:
-    if output:
-        click.secho("gwscli auth status says:\n" + "\n".join("  " + line for line in output.splitlines()), dim=True)
+def _google_status(read) -> None:
+    found = read()
+    _echo_state(found)
+    if found.state == "ready":
+        click.echo("Ask Jarvis about your mail, calendar or files.")
+        return
+    click.echo("Next: jarvis google setup")
+    sys.exit(1)
+
+
+def _offer(tool: str, arguments: list[str], default: bool) -> bool:
+    """Run one sign-in command, after a yes. True when it ran and worked."""
+    if not click.confirm(f"Run `{' '.join([tool, *arguments])}` now?", default=default):
+        return False
+    code = subprocess.call([shutil.which(tool) or tool, *arguments])
+    if code != 0:
+        sys.exit(code)
+    return True
+
+
+def _gws_setup(found: workspace.GoogleState) -> None:
+    if not found.has_client:
+        click.echo("\ngws signs in with a Google sign-in client of your own. `gws auth setup` makes one. It needs\n"
+                   "Google's `gcloud` tool. Without `gcloud`, follow \"Manual OAuth setup\" in the gws README:\n"
+                   f"  {workspace.GWS_REPO}#manual-oauth-setup-google-cloud-console")
+        _offer("gws", ["auth", "setup"], default=False)
+    click.echo("\nThe sign-in is `gws auth login`. It opens Google in your browser. Choose only the services you want:\n"
+               "Google refuses a long list for a sign-in client that it has not verified.")
+    if _offer("gws", workspace.GWS_LOGIN, default=False):
+        _echo_state(workspace.google_state())
+
+
+def _gwscli_setup(found: workspace.GoogleState, read) -> None:
+    _echo_output(found)
+    if found.state == "not_signed_in":
+        click.echo("\ngwscli signs in with a Google sign-in client of your own. To make one:\n"
+                   f"  1. Open {workspace.GWSCLI_PERSONAL}\n"
+                   "  2. Choose a Google Cloud project, or create one.\n"
+                   "  3. Click Create Client, and download the client file.\n"
+                   "Then register the file with `gwscli auth setup`, which asks for the path to the file.\n"
+                   "If you registered a file before, skip this: `gwscli auth setup` removes the earlier sign-in.")
+        _offer("gwscli", ["auth", "setup"], default=True)
+    login = "gwscli " + " ".join(workspace.GWSCLI_LOGIN)
+    click.echo(f"\nThe sign-in is `{login}`. It prints a link. Open the link in your browser, choose your "
+               "Google account, and allow access to the calendar.\nFor another service, put its name in place "
+               "of `calendar`, for example `gwscli auth login gmail`.")
+    if _offer("gwscli", workspace.GWSCLI_LOGIN, default=True):
+        click.echo(read().message)
+
+
+def _google_setup(read) -> None:
+    found = read()
+    click.echo(found.message)
+    if found.state == "ready":
+        click.echo("Google Workspace is ready. Ask Jarvis about your mail, calendar or files.")
+        return
+    if found.state == "missing":
+        click.echo("\nInstall gws in one of these ways, then run `jarvis google setup` again.\n"
+                   "  macOS or Linux, with Homebrew:  brew install googleworkspace-cli\n"
+                   "  With Node.js 18 or later:       npm install -g @googleworkspace/cli\n"
+                   f"  Or download it from {workspace.GWS_REPO}/releases\n"
+                   f"Jarvis also works with gwscli, Google's own tool: {workspace.GWSCLI_GUIDE}")
+    elif found.tool == "gws" and found.state != "unknown":
+        # gws signs in again to add a service, so no_calendar uses the same steps.
+        _gws_setup(found)
+    elif found.tool == "gwscli" and found.state != "unknown":
+        _gwscli_setup(found, read)
+    click.echo(f"\nThe full guide: {workspace.GOOGLE_GUIDE}")
+
+
+@main.group()
+def google():
+    """Google Workspace through gws (or gwscli): Gmail, Calendar, Drive, Docs, Sheets and more."""
+
+
+@google.command("status")
+def google_status():
+    """Say whether the tool is installed and signed in, and which services it reaches. Changes nothing."""
+    _google_status(workspace.google_state)
+
+
+@google.command("setup")
+def google_setup():
+    """Show the steps to connect Google Workspace, and offer to run the sign-in."""
+    _google_setup(workspace.google_state)
 
 
 @main.group()
 def calendar():
-    """Google Calendar through gwscli, the Google Workspace command-line tool."""
+    """Google Calendar. The same as `jarvis google`, and it also checks access to the calendar."""
 
 
 @calendar.command("status")
 def calendar_status():
-    """Say whether gwscli is installed and signed in. Changes nothing."""
-    state, message, output = _calendar_state()
-    click.echo(message)
-    _echo_gwscli(output)
-    if state == "ready":
-        click.echo("Ask Jarvis what is on your calendar.")
-        return
-    click.echo("Next: jarvis calendar setup")
-    sys.exit(1)
+    """Say whether Jarvis can reach your calendar. Changes nothing."""
+    _google_status(workspace.calendar_state)
 
 
 @calendar.command("setup")
 def calendar_setup():
-    """Show the steps to connect Google Calendar, and offer to run the gwscli sign-in."""
-    state, message, output = _calendar_state()
-    click.echo(message)
-    if state == "ready":
-        click.echo("Calendar is ready. Ask Jarvis what is on your calendar.")
-        return
-    if state == "missing":
-        click.echo("\nInstall gwscli with Google's install script, then run `jarvis calendar setup` again.\n"
-                   "  macOS or Linux:  curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash\n"
-                   "  Windows, in PowerShell:\n"
-                   "    iex ((New-Object Net.WebClient).DownloadString('https://dl.google.com/workspace-cli/install.ps1'))\n"
-                   f"Google's guide, with the other ways to install: {_GWSCLI_GUIDE}")
-    elif state in ("not_signed_in", "no_calendar"):
-        _echo_gwscli(output)
-        executable = shutil.which("gwscli") or "gwscli"
-        if state == "not_signed_in":
-            click.echo("\ngwscli signs in with a Google sign-in client of your own. To make one:\n"
-                       f"  1. Open {_GWSCLI_PERSONAL}\n"
-                       "  2. Choose a Google Cloud project, or create one.\n"
-                       "  3. Click Create Client, and download the client file.\n"
-                       "Then register the file with `gwscli auth setup`, which asks for the path to the file.\n"
-                       "If you registered a file before, skip this: `gwscli auth setup` removes the earlier sign-in.")
-            if click.confirm("Run `gwscli auth setup` now?", default=True):
-                code = subprocess.call([executable, "auth", "setup"])
-                if code != 0:
-                    sys.exit(code)
-        login = "gwscli " + " ".join(_GWSCLI_LOGIN)
-        click.echo(f"\nThe sign-in is `{login}`. It prints a link. Open the link in your browser, choose your "
-                   "Google account, and allow access to the calendar.")
-        if click.confirm(f"Run `{login}` now?", default=True):
-            code = subprocess.call([executable, *_GWSCLI_LOGIN])
-            if code != 0:
-                sys.exit(code)
-            click.echo(_calendar_state()[1])
-            return
-    click.echo(f"\nThe full guide: {_CALENDAR_GUIDE}")
+    """Show the steps to connect Google Calendar, and offer to run the sign-in."""
+    _google_setup(workspace.calendar_state)
 
 
 @main.group()
@@ -937,13 +1037,31 @@ def _megabytes(size: int) -> str:
 
 @voice.command("setup")
 @click.option("-y", "--yes", is_flag=True, help="Download without asking first")
-def voice_setup(yes):
-    """Download the built-in voice and test it."""
+@click.option("--auto", is_flag=True, help="For the install scripts: do not ask, and skip a voice that is not wanted")
+def voice_setup(yes, auto):
+    """Download the built-in voice, turn it on and test it."""
     from .runtime import local_voice
 
-    if not local_voice.engine_installed():
-        raise click.ClickException("The built-in voice needs the voice extra first. "
-                                   "Install it with: pip install 'jarvis-ai-assistant[voice]'")
+    if auto:
+        if not local_voice.wants_auto_download(_services().settings.section("voice")):
+            click.echo("Skipped the voice download. It is installed already, turned off, or not wanted.")
+            return
+        yes = True
+
+    try:
+        local_voice.require_engine()
+    except local_voice.VoiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if local_voice.is_disabled():
+        local_voice.enable()
+        click.echo("The built-in voice was off. It is on now.")
+    _install_voice(yes)
+
+
+def _install_voice(yes: bool) -> None:
+    """Download what is missing, with a progress bar, then test the voice."""
+    from .runtime import local_voice
+
     todo = local_voice.missing()
     if todo:
         total = local_voice.download_size(todo)
@@ -994,12 +1112,20 @@ def voice_status():
     from .runtime import local_voice, media
 
     services = _services()
-    if local_voice.missing():
+    info = local_voice.status(services.settings.section("voice"))
+    size = _megabytes(info["disk_bytes"])
+    if info["state"] == "off":
+        click.echo(f"The built-in voice is off. Its files take {size}. Turn it on with: jarvis voice enable")
+    elif info["state"] == "downloading":
+        done, total = info["download"]["done"], info["download"]["total"]
+        click.echo(f"The built-in voice is downloading: {_megabytes(done)} of {_megabytes(total)}.")
+    elif not info["installed"]:
         click.echo("The built-in voice is not installed. Run: jarvis voice setup")
+        if info["disk_bytes"]:
+            click.echo(f"An unfinished download takes {size}. The next download continues from there.")
     else:
-        click.echo(f"The built-in voice is installed in {local_voice.root()} "
-                   f"({_megabytes(local_voice.disk_size())}).")
-    if not local_voice.engine_installed():
+        click.echo(f"The built-in voice is installed in {info['folder']} ({size}).")
+    if not info["engine_installed"]:
         click.echo("The voice extra is not installed. Install it with: pip install 'jarvis-ai-assistant[voice]'")
     caps = media.capabilities(services.registry)
     section = services.settings.section("voice")
@@ -1016,6 +1142,54 @@ def voice_status():
         click.echo(f"{job} uses {where}.")
     if caps["tts_engine"] == "local" and caps["voices"]:
         click.echo(f"Jarvis speaks as {caps['voice']}. The other voices are {', '.join(v for v in caps['voices'] if v != caps['voice'])}.")
+
+
+@voice.command("unload")
+def voice_unload():
+    """Free the voice models from memory now. The next use loads them again."""
+    from .runtime import local_voice
+
+    local_voice.unload()
+    click.echo("Asked every running Jarvis to free the voice from memory. It loads again the next time you use it.")
+
+
+@voice.command("disable")
+def voice_disable():
+    """Turn the built-in voice off. Its files stay on disk."""
+    from .runtime import local_voice
+
+    local_voice.disable()
+    click.echo(f"The built-in voice is off. Its files take {_megabytes(local_voice.disk_size())} on disk. "
+               "Turn it on with: jarvis voice enable")
+
+
+@voice.command("enable")
+def voice_enable():
+    """Turn the built-in voice on again."""
+    from .runtime import local_voice
+
+    local_voice.enable()
+    click.echo("The built-in voice is on." + (" Download it with: jarvis voice setup" if local_voice.missing() else ""))
+
+
+@voice.command("reinstall")
+@click.option("-y", "--yes", is_flag=True, help="Do not ask first")
+def voice_reinstall(yes):
+    """Delete the voice files and download them again."""
+    from .runtime import local_voice
+
+    try:
+        local_voice.require_engine()  # before anything is deleted
+        question = (f"Delete {local_voice.root()} ({_megabytes(local_voice.disk_size())}) and download "
+                    f"{_megabytes(local_voice.download_size(local_voice.catalog()))} again?")
+        if not yes and not click.confirm(question, default=False):
+            click.echo("Nothing was deleted.")
+            return
+        local_voice.remove_models()
+    except local_voice.VoiceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    local_voice.enable()
+    _install_voice(True)
 
 
 @voice.command("say")

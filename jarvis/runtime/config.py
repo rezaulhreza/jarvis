@@ -30,6 +30,12 @@ _CHAT_DEFAULTS: dict[str, Any] = {
 }
 
 
+_MEMORY_DEFAULTS: dict[str, Any] = {
+    "auto": True,  # the agent saves on its own and a review proposes changes from the chat
+    "review_every": 10,  # user messages between two reviews; 0 turns the review off
+}
+
+
 def data_dir() -> Path:
     custom = os.environ.get("JARVIS_DATA_DIR")
     return Path(custom).expanduser() if custom else Path.home() / ".jarvis"
@@ -96,6 +102,16 @@ class Settings:
                     raise ConfigError(f"Unknown chat setting: {key}")
                 chat[key] = value
             self.save()
+
+    @property
+    def memory(self) -> dict[str, Any]:
+        merged = {**_MEMORY_DEFAULTS, **self.section("memory")}
+        merged["auto"] = merged["auto"] is not False
+        try:
+            merged["review_every"] = max(0, int(merged["review_every"]))
+        except (TypeError, ValueError):
+            merged["review_every"] = _MEMORY_DEFAULTS["review_every"]
+        return merged
 
     def section(self, name: str) -> dict[str, Any]:
         value = self._data.get(name)
