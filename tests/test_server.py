@@ -219,3 +219,34 @@ def test_computer_settings_keep_their_types_and_reach_the_next_turn(client):
     assert client.put("/api/settings/computer", json={"max_actions": True}).status_code == 400
     assert client.put("/api/settings/computer", json={"enabled": False, "max_actions": None}).json()["max_actions"] == 60
     assert "computer" not in [tool.name for tool in client.services.tools()]
+
+
+def test_builtin_connectors_show_telegram_and_google_without_secrets(client, monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setattr("jarvis.integrations.google.shutil.which", lambda name: None)
+    rows = {row["id"]: row for row in client.get("/api/connectors/builtin").json()["connectors"]}
+    assert rows["telegram"]["state"] == "off" and rows["telegram"]["command"] == "jarvis telegram setup"
+    assert list(rows) == ["telegram", "google_workspace"]
+    google = rows["google_workspace"]
+    assert google["state"] == "off" and "not installed" in google["message"]
+    assert google["label"] == "Google Workspace" and google["services"] == []
+    assert google["command"] == "jarvis google setup" and google["guide"].endswith("docs/google.md")
+
+    client.services.settings.set_section("telegram", {"token": "123:secret-token", "allowed_users": [42]})
+    response = client.get("/api/connectors/builtin")
+    telegram = {row["id"]: row for row in response.json()["connectors"]}["telegram"]
+    assert telegram["state"] == "ready" and telegram["command"] == "jarvis telegram run"
+    assert "secret-token" not in response.text
+
+
+@pytest.mark.parametrize(("found", "state", "command"), [
+    ("ready", "ready", "jarvis google status"), ("expired", "attention", "jarvis google setup"),
+    ("not_signed_in", "attention", "jarvis google setup")])
+def test_the_google_workspace_row_follows_the_sign_in(client, monkeypatch, found, state, command):
+    from jarvis.integrations.google import GoogleState
+    monkeypatch.setattr("jarvis.integrations.google.google_state",
+                        lambda timeout=60: GoogleState(found, "A message.", "gws", ("Gmail", "Drive"), "private output"))
+    response = client.get("/api/connectors/builtin")
+    row = {row["id"]: row for row in response.json()["connectors"]}["google_workspace"]
+    assert (row["state"], row["command"], row["services"]) == (state, command, ["Gmail", "Drive"])
+    assert "private output" not in response.text

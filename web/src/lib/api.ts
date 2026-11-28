@@ -15,6 +15,17 @@ export interface Connector {
   error: string
 }
 
+export interface BuiltinConnector {
+  id: string
+  label: string
+  description: string
+  state: 'ready' | 'attention' | 'off'
+  message: string
+  services: string[]
+  command: string
+  guide: string
+}
+
 export class ApiError extends Error {
   hint?: string
   status: number
@@ -104,6 +115,7 @@ export const api = {
   deleteSkill: (name: string) => request<{ ok: boolean }>(`/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
   connectorPresets: () => request<{ presets: Record<string, { label: string; url: string; description: string }> }>('/api/connectors/presets'),
+  builtinConnectors: () => request<{ connectors: BuiltinConnector[] }>('/api/connectors/builtin'),
   connectors: () => request<{ connectors: Connector[]; tool_names: string[] }>('/api/connectors'),
   saveConnector: (name: string, fields: Record<string, unknown>) =>
     request<{ connectors: Connector[]; tool_names: string[] }>(`/api/connectors/${encodeURIComponent(name)}`, json('PUT', fields)),
