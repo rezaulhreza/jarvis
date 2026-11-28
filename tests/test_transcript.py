@@ -4,8 +4,10 @@ import asyncio
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from jarvis.runtime import media, transcript
+from jarvis.server.app import create_app
 
 
 @pytest.mark.parametrize(("heard", "settings", "expected"), [
@@ -127,3 +129,50 @@ def test_no_prompt_is_sent_without_a_vocabulary(services, server):
     services.settings.set_section("voice", {"stt": "speech/whisper", "vocabulary": []})
     assert hear(services) == "Open git hub"
     assert b'name="prompt"' not in server[0].content
+
+
+# --- the web settings ------------------------------------------------------------------
+
+
+@pytest.fixture
+def client(services, tmp_path):
+    with TestClient(create_app(services, cwd=str(tmp_path))) as test_client:
+        yield test_client
+
+
+def test_the_web_ui_saves_and_reads_the_words(client, services):
+    words = {"replace": {" git hub ": "GitHub"}, "vocabulary": ["Ada", " Ada ", ""], "remove_fillers": False}
+    response = client.put("/api/settings/voice", json=words)
+    assert response.status_code == 200
+    saved = {"replace": {"git hub": "GitHub"}, "vocabulary": ["Ada"], "remove_fillers": False}
+    assert {key: response.json()[key] for key in saved} == saved
+    assert services.settings.section("voice") == saved
+
+
+def test_the_state_has_the_defaults_before_anything_is_saved(client):
+    voice = client.get("/api/state").json()["sections"]["voice"]
+    assert voice["replace"] == {} and voice["vocabulary"] == [] and voice["remove_fillers"] is True
+
+
+def test_empty_values_go_back_to_the_defaults_and_other_voice_settings_stay(client, services):
+    services.settings.set_section("voice", {"wake_word": "jarvis", "replace": {"a": "b"}, "vocabulary": ["x"],
+                                            "remove_fillers": False})
+    response = client.put("/api/settings/voice", json={"replace": {}, "vocabulary": [], "remove_fillers": True})
+    assert response.status_code == 200
+    assert services.settings.section("voice") == {"wake_word": "jarvis"}
+
+
+@pytest.mark.parametrize("body", [
+    {"replace": ["a"]}, {"replace": {"a": 1}}, {"replace": {" ": "b"}}, {"vocabulary": "Ada"},
+    {"vocabulary": [1]}, {"remove_fillers": "no"},
+])
+def test_wrong_values_are_refused_and_nothing_is_saved(client, services, body):
+    response = client.put("/api/settings/voice", json={"wake_word": "hello", **body})
+    assert response.status_code == 400
+    assert services.settings.section("voice") == {}
+
+
+def test_the_try_box_uses_the_saved_settings(client, services):
+    services.settings.set_section("voice", {"replace": {"git hub": "GitHub"}})
+    response = client.post("/api/voice/clean", json={"text": "Um, open the the git hub page."})
+    assert response.status_code == 200 and response.json() == {"text": "Open the GitHub page."}

@@ -93,7 +93,7 @@ export const api = {
   state: () => named(request<AppState>('/api/state'), (app) => learnRoute(app.chat)),
   usage: (refresh = false) => request<{ limits: Limits[]; totals: UsageTotal[] }>(`/api/usage${refresh ? '?refresh=1' : ''}`),
   setChat: (fields: Partial<ChatSettings>) => named(request<ChatSettings>('/api/chat', json('PUT', fields)), learnRoute),
-  setSection: (section: string, fields: Record<string, string | boolean | null>) =>
+  setSection: (section: string, fields: Record<string, string | boolean | string[] | Record<string, string> | null>) =>
     request<Record<string, unknown>>(`/api/settings/${section}`, json('PUT', fields)),
   models: (provider: string) =>
     named(request<{ models: ModelRow[]; default: string | null }>(`/api/providers/${encodeURIComponent(provider)}/models`),
@@ -180,6 +180,7 @@ export const api = {
     form.append('file', audio, filename)
     return request<{ text: string }>('/api/voice/transcribe', { method: 'POST', body: form })
   },
+  cleanTranscript: (text: string) => request<{ text: string }>('/api/voice/clean', json('POST', { text })),
   /** The spoken text as a response whose body may still be streaming (a WAV from the built-in voice). */
   speak: async (text: string, signal?: AbortSignal, voice?: string): Promise<Response> => {
     let response: Response
