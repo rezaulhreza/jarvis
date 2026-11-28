@@ -173,16 +173,34 @@ def providers():
     from rich.console import Console
     from rich.table import Table
     services = _services()
-    rows = _run(_closing(services, services.registry.overview()))
+
+    async def collect():
+        rows = await services.registry.overview()
+
+        async def listed(row: dict[str, Any]) -> str:
+            """How many models a ready provider offers."""
+            if not row["ready"]:
+                return ""
+            try:
+                found = await asyncio.wait_for(services.registry.models(row["id"]), 25)
+            except Exception:  # the table must show even when one list fails
+                return "?"
+            # An agent's first entry is "its own choice", not one more model.
+            return str(len([model for model in found if model.id != "default"]) or "")
+
+        return rows, await asyncio.gather(*(listed(row) for row in rows))
+
+    rows, counts = _run(_closing(services, collect()))
     chat_settings = services.settings.chat
     table = Table(box=None, pad_edge=False, header_style="dim")
-    for column in ("", "Provider", "Id", "Kind", "Status", "Next step"):
+    for column in ("", "Provider", "Id", "Kind", "Status", "Models", "Next step"):
         table.add_column(column)
-    for row in rows:
+    for row, count in zip(rows, counts, strict=True):
         current = " ←" if row["id"] == chat_settings["provider"] else ""
         table.add_row("[green]●[/]" if row["ready"] else "[dim]○[/]", row["label"] + current, row["id"], row["kind"],
-                      row["detail"], "" if row["ready"] else f"[dim]{row['hint']}[/]")
+                      row["detail"], count, "" if row["ready"] else f"[dim]{row['hint']}[/]")
     Console().print(table)
+    click.secho("See the models with their names: jarvis models <id>", dim=True)
 
 
 @main.command()
@@ -200,7 +218,7 @@ def models(provider):
         out = []
         for row in rows:
             try:
-                found = await asyncio.wait_for(services.registry.get(row["id"]).list_models(), 30)
+                found = await asyncio.wait_for(services.registry.models(row["id"]), 30)
                 out.append((row, found, None))
             except Exception as exc:
                 out.append((row, [], getattr(exc, "message", str(exc))))
@@ -210,8 +228,10 @@ def models(provider):
         click.secho(f"{row['label']}  ({row['id']})", bold=True)
         if error:
             click.secho(f"  {error}", fg="red")
+        width = max((len(f"{row['id']}/{model.id}") for model in found), default=0)
         for model in found:
-            click.echo(f"  {row['id']}/{model.id}" + ("   default" if model.default else ""))
+            route = f"{row['id']}/{model.id}"
+            click.echo(f"  {route:<{width}}   {model.name}" + ("   default" if model.default else ""))
 
 
 @main.command()
@@ -239,7 +259,11 @@ def use(route, effort, mode, persona):
     if fields:
         services.settings.set_chat(**fields)
     chat_settings = services.settings.chat
-    model = f"{chat_settings['provider']}/{chat_settings['model'] or '(its default model)'}" if chat_settings["provider"] else "the first provider that is ready"
+    model = "the first provider that is ready"
+    if chat_settings["provider"]:
+        model = f"{chat_settings['provider']}/{chat_settings['model'] or '(its default model)'}"
+        if chat_settings["model"]:
+            model += f"  ({services.registry.known_name(chat_settings['provider'], chat_settings['model'])})"
     click.echo(f"Model: {model}\nEffort: {chat_settings['effort'] or 'default'}\n"
                f"Mode: {chat_settings['permission_mode']}\nPersona: {chat_settings['persona']}")
 

@@ -20,6 +20,7 @@ from typing import Any
 from ..llm import ProviderError, Request, complete
 from ..llm.base import Provider
 from ..llm.convert import fit_images, transcript
+from ..llm.names import model_name
 from ..llm.pricing import Meter, combine, shown_cost
 from ..llm.types import Approval, Block, ToolSpec
 from .checkpoints import TRACKED
@@ -193,7 +194,8 @@ class Agent:
                     pass  # the last known numbers stay
         labels = {spec.id: spec.label for spec in self.services.registry.specs()}
         return {"limits": [{"provider": key, "label": labels.get(key, key), **value} for key, value in self.limits().items()],
-                "totals": [{**row, "label": labels.get(row["provider"], row["provider"])}
+                "totals": [{**row, "label": labels.get(row["provider"], row["provider"]),
+                            "model_name": self.services.registry.known_name(row["provider"], row["model"])}
                            for row in self.services.store.usage_totals()]}
 
     def start_turn(self, session_id: str, content: list[Block], **overrides: Any) -> Turn:
@@ -413,6 +415,7 @@ class Turn:
         self._checkpoint = self.services.checkpoints.start(session_id)
         self._saved_id: int | None = None  # the last assistant message saved during the turn
         self.provider_id, self.model, self.mode, self.effort = "", "", "auto", None
+        self._reported = ""  # the name of the model the provider says is answering
 
     # --- public --------------------------------------------------------
 
@@ -503,7 +506,8 @@ class Turn:
             first = not store.messages(self.session_id)
             user_id = store.add_message(self.session_id, "user", self.content)
             store.update_session(self.session_id, provider=provider_id, model=model)
-            self._emit("turn.start", provider=provider_id, model=model, message_id=user_id, mode=self.mode)
+            self._emit("turn.start", provider=provider_id, model=model, message_id=user_id, mode=self.mode,
+                       model_name=self.services.registry.known_name(provider_id, model))
             if first:
                 self._set_title(_title_from(self.content))
 
@@ -527,7 +531,7 @@ class Turn:
                 self._bill("unknown", None)
             try:
                 if self._blocks:
-                    meta = {"provider": self.provider_id, "model": self.model,
+                    meta = {"provider": self.provider_id, "model": self.model, "model_name": self._model_name(),
                             "usage": self._usage, "stop": reason}
                     if error:
                         meta["error"] = error
@@ -600,7 +604,9 @@ class Turn:
                 self._emit("notice", level="warning", text=f"{exc.message} Switching to {route[0]}.")
                 self.provider_id = route[0]
                 self.model = route[1] or await services.registry.get(route[0]).default_model() or self.model
-                self._emit("turn.route", provider=self.provider_id, model=self.model)
+                self._reported = ""
+                self._emit("turn.route", provider=self.provider_id, model=self.model,
+                           model_name=services.registry.known_name(self.provider_id, self.model))
                 steps -= 1
                 continue
 
@@ -662,7 +668,8 @@ class Turn:
         store = self.services.store
         if self._blocks:
             self._saved_id = store.add_message(self.session_id, "assistant", self._blocks,
-                                               {"provider": self.provider_id, "model": self.model, "stop": "steered"})
+                                               {"provider": self.provider_id, "model": self.model,
+                                                "model_name": self._model_name(), "stop": "steered"})
             self._blocks = []
             self._streamed = []
         for content, origin in self._steering:
@@ -728,6 +735,10 @@ class Turn:
                              origin=data.pop("origin"), **data)
         elif kind == "usage":
             self._count(event.data)
+        elif kind == "model":
+            # The route (self.model) stays as picked. This is only the name of the model that answers.
+            self._reported = model_name(event["id"], event["name"])
+            self._emit("turn.model", provider=self.provider_id, model=event["id"], model_name=self._reported)
         elif kind == "notice":
             self._emit("notice", level=event["level"], text=event["text"])
         elif kind == "limits":
@@ -742,6 +753,9 @@ class Turn:
         elif kind == "stop":
             return event["reason"]
         return None
+
+    def _model_name(self) -> str:
+        return self._reported or self.services.registry.known_name(self.provider_id, self.model)
 
     # --- blocks --------------------------------------------------------
 

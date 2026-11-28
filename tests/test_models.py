@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from jarvis.llm import Registry
+from jarvis.llm import types as ev
 from jarvis.llm.acp import AcpProvider
 from jarvis.llm.catalog import BY_ID, acp_spec
 from jarvis.llm.claude_code import ClaudeCodeProvider
@@ -304,3 +305,32 @@ async def test_an_agent_without_a_known_model_is_named_after_the_agent(tmp_path,
     assert registry.known_name("opencode", "default") == "OpenCode"
     assert registry.known_name("opencode", "up/claude-fable-5") == "Fable 5"
     assert registry.known_name("gone", "gpt-6-luna") == "GPT-6 Luna"
+
+
+# --- turns ---------------------------------------------------------------------
+
+
+async def test_a_turn_saves_and_sends_the_model_the_provider_reports(harness):
+    agent, _, session = harness([[ev.model("claude-sonnet-5-5"), ev.text_delta("ok"), ev.stop("end")]], runs_tools=True)
+    turn = agent.start_turn(session["id"], [{"type": "text", "text": "hi"}])
+    events = [event async for event in turn.events()]
+    assert events[0]["model_name"] == "Fake Model"
+    reported = next(e for e in events if e["type"] == "turn.model")
+    assert (reported["model"], reported["model_name"]) == ("claude-sonnet-5-5", "Sonnet 5.5")
+    meta = agent.services.store.messages(session["id"])[-1]["meta"]
+    assert meta["model"] == "fake-model" and meta["model_name"] == "Sonnet 5.5"
+    assert agent.services.store.session(session["id"])["model"] == "fake-model"  # the route stays as picked
+
+
+def test_the_server_names_the_models_of_a_chat(services):
+    from fastapi.testclient import TestClient
+
+    from jarvis.server.app import create_app
+
+    session = services.store.create_session(provider="claude", model="claude-sonnet-5-5")
+    services.store.add_message(session["id"], "assistant", [{"type": "text", "text": "a"}],
+                               {"provider": "claude", "model": "claude-opus-5-5"})
+    with TestClient(create_app(services)) as client:
+        body = client.get(f"/api/sessions/{session['id']}").json()
+    assert body["session"]["model_name"] == "Sonnet 5.5"
+    assert body["messages"][-1]["meta"]["model_name"] == "Opus 5.5"
