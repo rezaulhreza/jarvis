@@ -109,7 +109,9 @@ class Projects:
         path = normal(path)
         with self._lock:
             data = self._load()
-            data["projects"] = [{"path": path, "last_used": time.time()}] + [
+            # The clock on Windows can give two quick opens the same time. The newest open must still sort first.
+            newest = max((entry["last_used"] for entry in data["projects"]), default=0.0)
+            data["projects"] = [{"path": path, "last_used": max(time.time(), newest + 1e-6)}] + [
                 entry for entry in data["projects"] if entry["path"] != path]
             data["hidden"] = [item for item in data["hidden"] if item != path]
             data["dismissed"] = [item for item in data["dismissed"] if item != path]
