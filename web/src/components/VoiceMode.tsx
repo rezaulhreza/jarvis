@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import clsx from 'clsx'
+import { canUseCamera, toggleCamera, useCamera } from '../lib/camera'
 import { selectBusy, useStore } from '../lib/store'
 import { stopVoice, toggleMute, useVoice, voiceView } from '../lib/voice'
 import type { VoiceView } from '../lib/voice'
@@ -153,6 +154,7 @@ export function VoiceBar() {
   const reduced = useReducedMotion()
   const bar = useRef<HTMLDivElement>(null)
   const view = voiceView(voice, busy)
+  const cameraOpen = useCamera().open
 
   // The bar takes focus, so Space and Esc work at once.
   useEffect(() => {
@@ -188,6 +190,12 @@ export function VoiceBar() {
         </div>
         <div className="min-w-0 flex-[1_1_280px]"><Waveform reduced={reduced} /></div>
         <div className="flex gap-2">
+          {canUseCamera() && (
+            <button type="button" aria-pressed={cameraOpen} onClick={toggleCamera} title="Each message you speak takes a picture while the camera is open"
+              className={clsx('h-11 rounded-[9px] border px-4 hover:bg-sunken', cameraOpen ? 'border-accent text-accent' : 'border-line')}>
+              Camera
+            </button>
+          )}
           <button type="button" aria-pressed={voice.muted} onClick={toggleMute}
             className={clsx('h-11 rounded-[9px] border px-4 hover:bg-sunken', voice.muted ? 'border-accent text-accent' : 'border-line')}>
             {voice.muted ? 'Unmute' : 'Mute'}

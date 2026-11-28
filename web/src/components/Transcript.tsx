@@ -26,8 +26,10 @@ const ERROR_TITLES: Record<string, string> = {
 const SETUP_KINDS = new Set(['auth', 'signed_out', 'not_installed'])
 const SWITCH_KINDS = new Set(['quota', 'not_found', 'overloaded', 'network'])
 
-function ErrorCard({ error, isLast }: { error: TurnError; isLast: boolean }) {
+function ErrorCard({ error, isLast, hadImage }: { error: TurnError; isLast: boolean; hadImage: boolean }) {
   const pane = usePaneId()
+  // A provider that refuses a message with a picture often has a model that cannot see.
+  const picture = hadImage && error.kind === 'bad_request'
   return (
     <div role="alert" className="rounded-lg border border-danger/40 bg-danger-soft px-4 py-3">
       <div className="flex items-start gap-2.5">
@@ -36,11 +38,18 @@ function ErrorCard({ error, isLast }: { error: TurnError; isLast: boolean }) {
           <div className="font-medium">{ERROR_TITLES[error.kind] ?? 'Something went wrong'}</div>
           <div className="mt-0.5 text-[14px] text-ink-2 [overflow-wrap:anywhere]">{error.message}</div>
           {error.hint && <div className="mt-1 text-[14px] [overflow-wrap:anywhere]">{error.hint}</div>}
+          {picture && <div className="mt-1 text-[14px]">If this model cannot see pictures, pick one that can, or set a vision model to describe them.</div>}
           {isLast && (
             <div className="mt-2.5 flex flex-wrap gap-2">
               <button type="button" className="btn btn-sm" onClick={() => actions.retry(pane)}>
                 <RotateCcw size={13} aria-hidden /> Try again
               </button>
+              {picture && (
+                <>
+                  <button type="button" className="btn btn-sm" onClick={() => actions.openModelPicker(pane)}>Change model</button>
+                  <button type="button" className="btn btn-sm" onClick={() => actions.openSettings('routing')}>Set a vision model</button>
+                </>
+              )}
               {SWITCH_KINDS.has(error.kind) && (
                 <button type="button" className="btn btn-sm" onClick={() => actions.openModelPicker(pane)}>Change model</button>
               )}
@@ -234,7 +243,7 @@ function useSpokenSentence(container: RefObject<HTMLDivElement | null>, sentence
   }, [container, sentence, active, entry])
 }
 
-const Turn = memo(function Turn({ entry, isLast, canSpeak }: { entry: AssistantEntry; isLast: boolean; canSpeak: boolean }) {
+const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage }: { entry: AssistantEntry; isLast: boolean; canSpeak: boolean; hadImage: boolean }) {
   const voice = useVoice()
   const providers = useStore((state) => state.app?.providers)
   const pane = usePaneId()
@@ -266,7 +275,7 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak }: { entry: AssistantE
         {entry.status === 'cancelled' && (
           <div className="flex items-center gap-2 text-[13.5px] text-muted"><Square size={12} aria-hidden /> Stopped</div>
         )}
-        {entry.status === 'error' && entry.error && <ErrorCard error={entry.error} isLast={isLast} />}
+        {entry.status === 'error' && entry.error && <ErrorCard error={entry.error} isLast={isLast} hadImage={hadImage} />}
       </div>
       {!running && (text || entry.model || canUndo) && (
         <div className={clsx('mt-1 flex h-7 items-center gap-1 text-[12px] text-muted transition-opacity',
@@ -291,6 +300,15 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak }: { entry: AssistantE
     </div>
   )
 })
+
+/** True when the user message just before this answer had a picture. */
+function pictureBefore(entries: Entry[], index: number): boolean {
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const entry = entries[at]
+    if (entry.role === 'user') return entry.content.some((block) => block.type === 'image')
+  }
+  return false
+}
 
 export function Transcript({ entries }: { entries: Entry[] }) {
   const capabilities = useStore((state) => state.app?.capabilities)
@@ -334,7 +352,7 @@ export function Transcript({ entries }: { entries: Entry[] }) {
           {entries.map((entry, index) =>
             entry.role === 'user'
               ? (entry.origin === 'goal' ? <GoalNote key={entry.key} entry={entry} /> : <UserMessage key={entry.key} entry={entry} />)
-              : <Turn key={entry.key} entry={entry} isLast={index === count - 1} canSpeak={canSpeak} />)}
+              : <Turn key={entry.key} entry={entry} isLast={index === count - 1} canSpeak={canSpeak} hadImage={pictureBefore(entries, index)} />)}
         </div>
       </div>
       {away && (

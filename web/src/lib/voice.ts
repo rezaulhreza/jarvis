@@ -9,6 +9,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { api, ApiError } from './api'
+import { captureFrame } from './camera'
 import { actions, getState, onTurnEvent, selectBusy } from './store'
 
 export type Phase = 'idle' | 'listening' | 'transcribing' | 'speaking'
@@ -81,6 +82,12 @@ export function useVoice(): VoiceState {
   return useSyncExternalStore((listener) => { listeners.add(listener); return () => listeners.delete(listener) }, () => state)
 }
 export const getVoiceState = () => state
+
+/** Hear every change of the voice state (used by the wake word). */
+export function onVoiceChange(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
 
 export function voiceView(current: VoiceState, busy: boolean): VoiceView {
   if (current.demo) return current.demo
@@ -398,7 +405,9 @@ async function deliver(text: string): Promise<void> {
   }
   if (state.handsFree) {
     set({ phase: 'idle', question: clean })
-    if (!actions.send([{ type: 'text', text: clean }])) stopVoice()
+    // With the camera open, what it sees goes with the words, so "what is this?" works by showing the thing.
+    const frame = captureFrame()
+    if (!actions.send([...(frame ? [frame] : []), { type: 'text', text: clean }])) stopVoice()
     else void listen() // while Jarvis works, more words are added to the question
   } else {
     set({ phase: 'idle' })

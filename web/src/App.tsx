@@ -8,11 +8,14 @@ import { SettingsDialog } from './components/Settings'
 import { Sidebar } from './components/Sidebar'
 import { FolderPicker, ProjectSwitch } from './components/Projects'
 import { Toast } from './components/Toast'
+import { CameraPreview } from './components/Camera'
 import { VoiceChip, VoiceOutline } from './components/VoiceMode'
+import { WakeChip } from './components/WakeWord'
 import { Transcript } from './components/Transcript'
 import { actions, getState, PaneContext, paneBusy, useStore } from './lib/store'
 import { turnText } from './lib/turn'
 import { getVoiceState, sentencesOf, startDemo, stopVoice } from './lib/voice'
+import { startWake } from './lib/wake'
 import type { PaneId } from './lib/store'
 
 
@@ -43,6 +46,7 @@ function ChatPane({ id }: { id: PaneId }) {
             {session?.title ?? 'New chat'}
           </span>
           {main && <VoiceChip />}
+          {main && <WakeChip />}
           {session?.goal && (
             <span className="flex min-w-0 max-w-[45%] items-center gap-1 rounded-md border border-line py-0.5 pl-1.5 pr-0.5 text-[12px] text-ink-2"
               title={`Jarvis keeps going until this is true: ${session.goal}`}>
@@ -83,6 +87,7 @@ export default function App() {
 
   useEffect(() => {
     void actions.init()
+    startWake()
     if (import.meta.env.DEV) {
       // Development only: ?voicedemo=listening|thinking|speaking shows voice mode with a generated signal.
       startDemo(new URLSearchParams(location.search).get('voicedemo'), () => {
@@ -146,6 +151,7 @@ export default function App() {
       {folderPicker && <FolderPicker />}
       {!settings && !modelPicker && !folderPicker && <Toast />}
       <VoiceOutline />
+      <CameraPreview />
     </div>
   )
 }

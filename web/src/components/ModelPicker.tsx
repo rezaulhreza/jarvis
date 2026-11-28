@@ -7,6 +7,9 @@ import { actions, useStore } from '../lib/store'
 import type { ModelRow, ProviderRow } from '../lib/types'
 import { Dialog } from './Dialog'
 
+// One empty list while the app loads: a new array on every read would make React render again and again.
+const NO_PROVIDERS: ProviderRow[] = []
+
 type Loaded = { models: ModelRow[]; error?: string }
 const cache = new Map<string, { at: number; value: Loaded }>()
 const CACHE_MS = 60_000
@@ -25,7 +28,7 @@ async function load(provider: string): Promise<Loaded> {
 }
 
 export function ModelPicker() {
-  const providers = useStore((state) => state.app?.providers ?? [])
+  const providers = useStore((state) => state.app?.providers ?? NO_PROVIDERS)
   const pane = useStore((state) => state.modelPicker) ?? 'main'
   const route = useStore((state) => (state[pane] ?? state.main).route)
   const [query, setQuery] = useState('')

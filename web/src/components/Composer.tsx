@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, AudioLines, Check, ChevronDown, ChevronRight, Circle, CircleDot, FileText, Loader2, Mic, Paperclip, ShieldOff, Square, X } from 'lucide-react'
+import { ArrowUp, AudioLines, Camera, Check, ChevronDown, ChevronRight, Circle, CircleDot, FileText, Loader2, Mic, Paperclip, ShieldOff, Square, X } from 'lucide-react'
 import clsx from 'clsx'
 import { api, ApiError } from '../lib/api'
 import { BUILT_IN_COMMANDS } from '../lib/commands'
+import { canUseCamera, setCaptureTarget, toggleCamera, useCamera } from '../lib/camera'
 import { compactNumber, exactTime, modeInfo, modelName, oneLine, untilTime } from '../lib/format'
 import { actions, paneBusy, toast, usePane, usePaneId, useStore } from '../lib/store'
 import { userText } from '../lib/turn'
@@ -155,6 +156,19 @@ export function Composer() {
     for (const [name, handler] of events) zone.addEventListener(name, handler as EventListener)
     return () => { for (const [name, handler] of events) zone.removeEventListener(name, handler as EventListener) }
   }, [addFiles])
+
+  // --- camera ------------------------------------------------------------------
+
+  const cameraOpen = useCamera().open
+  // A picture taken in the camera preview becomes an attachment of the main chat's message.
+  useEffect(() => {
+    if (!isMain) return
+    setCaptureTarget((block) => {
+      setAttachments((current) => [...current, { id: ++attachmentId, name: 'Camera picture', status: 'ready', block }])
+      input.current?.focus()
+    })
+    return () => setCaptureTarget(null)
+  }, [isMain])
 
   // --- voice -------------------------------------------------------------------
 
@@ -400,6 +414,11 @@ export function Composer() {
           <div className="flex items-center gap-0.5 px-1.5 pb-1.5 pt-1">
             <input ref={picker} type="file" multiple hidden onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = '' }} />
             <button type="button" className="icon-btn" aria-label="Attach files" title="Attach files" onClick={() => picker.current?.click()}><Paperclip size={17} /></button>
+            {isMain && canUseCamera() && (
+              <button type="button" className={clsx('icon-btn', cameraOpen && '!bg-accent-soft !text-accent')} aria-pressed={cameraOpen}
+                aria-label={cameraOpen ? 'Close the camera' : 'Open the camera'} title={cameraOpen ? 'Close the camera' : 'Show Jarvis something with the camera'}
+                onClick={toggleCamera}><Camera size={17} /></button>
+            )}
             {support.listen && (
               <button type="button" className={clsx('icon-btn', listening && !voice.handsFree && '!bg-danger-soft !text-danger')}
                 aria-label={listening ? 'Stop and use what I said' : 'Dictate'} title={listening ? 'Stop and use what I said' : 'Dictate'}

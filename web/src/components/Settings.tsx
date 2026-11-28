@@ -9,6 +9,10 @@ import { actions, fail, toast, useStore } from '../lib/store'
 import type { SettingsTab } from '../lib/store'
 import type { Limits, ProviderRow, UsageTotal, Workflow } from '../lib/types'
 import { Dialog } from './Dialog'
+import { WakeSetting } from './WakeWord'
+
+// One empty list while the app loads: a new array on every read would make React render again and again.
+const NO_PROVIDERS: ProviderRow[] = []
 
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: 'models', label: 'Models' },
@@ -189,7 +193,7 @@ function AddServer() {
 }
 
 function Models() {
-  const providers = useStore((state) => state.app?.providers ?? [])
+  const providers = useStore((state) => state.app?.providers ?? NO_PROVIDERS)
   return (
     <>
       {(['local', 'subscription', 'api', 'agent'] as const).map((kind) => providers.some((row) => row.kind === kind) || kind === 'api' ? (
@@ -261,6 +265,7 @@ function Voice() {
   return (
     <>
       <Section title="Voice" intro="With nothing set, Jarvis uses the voice built into your browser.">
+        <WakeSetting />
         <Field label="Speech-to-text model" help={ROUTE_HELP.replace('ollama/llava', 'groq/whisper-large-v3')}>
           <SavedInput value={sections.voice.stt ?? ''} placeholder="provider/model" onSave={save('voice', 'stt')} />
         </Field>
