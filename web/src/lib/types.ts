@@ -65,6 +65,7 @@ export interface Project {
   exists: boolean
   git_branch: string | null
   instructions: string | null
+  recent: boolean // false when the user hid it from the recent list on the home screen
 }
 
 export interface FolderList { path: string; parent: string | null; home: string; dirs: { name: string; path: string }[] }

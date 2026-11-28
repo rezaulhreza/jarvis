@@ -83,6 +83,7 @@ export const api = {
   projects: () => request<{ projects: Project[] }>('/api/projects'),
   openProject: (path: string) => request<Project>('/api/projects', json('POST', { path })),
   removeProject: (path: string) => request<{ ok: boolean }>(`/api/projects?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
+  hideRecentProject: (path: string) => request<{ ok: boolean }>(`/api/projects/recent?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
   folders: (path: string | null = null) =>
     request<FolderList>(`/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   setGoal: (id: string, goal: string | null) => request<Session>(`/api/sessions/${id}`, json('PATCH', { goal })),

@@ -86,13 +86,13 @@ class Projects:
         for path in paths:
             chats, chat_used = folders.get(path, (0, None))
             last_used = max(opened.get(path) or 0, chat_used or 0) or None
-            rows.append(describe(path, chats, last_used))
+            rows.append({**describe(path, chats, last_used), "recent": path not in data["dismissed"]})
         return sorted(rows, key=lambda row: (-(row["last_used"] or 0), row["path"]))
 
     def get(self, path: str) -> dict[str, Any]:
         path = normal(path)
         found = next((row for row in self.list() if row["path"] == path), None)
-        return found or describe(path)
+        return found or {**describe(path), "recent": True}
 
     def open(self, path: str) -> dict[str, Any]:
         """Add the folder to the list, or move it to the top. Raises ProjectError when it is not a folder."""
@@ -112,6 +112,7 @@ class Projects:
             data["projects"] = [{"path": path, "last_used": time.time()}] + [
                 entry for entry in data["projects"] if entry["path"] != path]
             data["hidden"] = [item for item in data["hidden"] if item != path]
+            data["dismissed"] = [item for item in data["dismissed"] if item != path]
             self._save(data)
 
     def remove(self, path: str) -> bool:
@@ -126,6 +127,19 @@ class Projects:
             self._save(data)
         return known
 
+    def dismiss(self, path: str) -> bool:
+        """Take the project off the recent list only. It stays a project until it is removed, and using it
+        again brings it back to the recent list."""
+        path = normal(path)
+        with self._lock:
+            data = self._load()
+            if not (any(entry["path"] == path for entry in data["projects"]) or path in self.store.chat_folders()):
+                return False
+            if path not in data["dismissed"]:
+                data["dismissed"].append(path)
+                self._save(data)
+        return True
+
     def _load(self) -> dict[str, Any]:
         try:
             raw = json.loads(self.path.read_text())
@@ -135,7 +149,8 @@ class Projects:
         projects = [{"path": str(entry["path"]), "last_used": float(entry.get("last_used") or 0)}
                     for entry in raw.get("projects") or [] if isinstance(entry, dict) and entry.get("path")]
         hidden = [str(item) for item in raw.get("hidden") or [] if isinstance(item, str)]
-        return {"projects": projects, "hidden": hidden}
+        dismissed = [str(item) for item in raw.get("dismissed") or [] if isinstance(item, str)]
+        return {"projects": projects, "hidden": hidden, "dismissed": dismissed}
 
     def _save(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

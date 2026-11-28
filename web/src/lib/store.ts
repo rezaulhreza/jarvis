@@ -573,6 +573,14 @@ export const actions = {
     void actions.loadSessions(state.query)
   },
 
+  /** Take a project off the recent list on the home screen. The chat list keeps it. */
+  async hideRecentProject(path: string): Promise<void> {
+    try {
+      await api.hideRecentProject(path)
+      set({ projects: state.projects.map((item) => (item.path === path ? { ...item, recent: false } : item)) })
+    } catch (error) { fail(error) }
+  },
+
   async removeProject(path: string): Promise<void> {
     try {
       await api.removeProject(path)

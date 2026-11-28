@@ -36,7 +36,7 @@ def test_opened_folders_come_most_recently_used_first(services, tmp_path):
     rows = services.projects.list()
     assert [row["name"] for row in rows] == ["first", "second"]
     assert rows[0] == {"path": normal(first), "name": "first", "chats": 0, "last_used": rows[0]["last_used"],
-                       "exists": True, "git_branch": None, "instructions": None}
+                       "exists": True, "git_branch": None, "instructions": None, "recent": True}
     assert (services.root / "projects.json").is_file()
 
 
@@ -129,7 +129,7 @@ def test_projects_api_opens_lists_and_removes(client, tmp_path):
     assert opened.json()["name"] == "work" and opened.json()["instructions"] == "JARVIS.md"
     listed = client.get("/api/projects").json()["projects"]
     assert [row["path"] for row in listed] == [normal(work)]
-    assert set(listed[0]) == {"path", "name", "chats", "last_used", "exists", "git_branch", "instructions"}
+    assert set(listed[0]) == {"path", "name", "chats", "last_used", "exists", "git_branch", "instructions", "recent"}
     assert client.delete("/api/projects", params={"path": str(work)}).json() == {"ok": True}
     assert client.get("/api/projects").json() == {"projects": []}
     assert work.is_dir()

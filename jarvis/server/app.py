@@ -380,6 +380,11 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
         """Take a project off the list. Its chats and the folder itself stay as they are."""
         return {"ok": services.projects.remove(path)}
 
+    @app.delete("/api/projects/recent")
+    async def dismiss_project(path: str):
+        """Take a project off the recent list on the home screen. It stays in the chat list."""
+        return {"ok": services.projects.dismiss(path)}
+
     @app.get("/api/fs/dirs")
     async def folders(path: str | None = None):
         """The sub-folders of a folder, for the folder browser. Names of folders only: no files, no contents."""
