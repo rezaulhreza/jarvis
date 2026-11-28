@@ -304,8 +304,8 @@ def test_pick_folder_returns_the_chosen_folder_or_none():
     assert api.pick_folder() is None
     api._window = FakeWindow("/as/text")
     assert api.pick_folder() == "/as/text"
-    # pywebview gives the page every public method, so pick_folder must be the only one.
-    assert [name for name in dir(api) if not name.startswith("_")] == ["pick_folder"]
+    # pywebview gives the page every public method, so these must be the only ones (open_page takes local pages only).
+    assert [name for name in dir(api) if not name.startswith("_")] == ["open_page", "pick_folder"]
 
 
 def test_folder_dialog_constant_matches_the_installed_pywebview():

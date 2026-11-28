@@ -35,6 +35,7 @@ class ToolContext:
     cwd: str = ""
     emit: Callable[[str], None] | None = None  # live output, for long commands
     reads: dict[str, Any] | None = None  # files read in this chat; see file_tools. None turns the read rule off
+    call_id: str = ""  # the tool call this context belongs to, when the agent runs it
 
 
 @dataclass(slots=True)

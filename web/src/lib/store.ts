@@ -14,6 +14,8 @@ import type { AppState, AssistantEntry, Block, ChatMarks, Context, Entry, Limits
 export interface Toast { id: number; text: string; level: 'info' | 'error' }
 export type SettingsTab = 'models' | 'routing' | 'voice' | 'web' | 'computer' | 'connectors' | 'skills' | 'workflows' | 'knowledge' | 'memory' | 'usage'
 export type PaneId = 'main' | 'side'
+/** The panes on the right: the project's files, a browser for pages on this machine, a terminal. */
+export type ToolPane = 'files' | 'browser' | 'terminal' | 'info'
 
 export interface Pane {
   activeId: string | null
@@ -50,6 +52,9 @@ export interface State {
   modelPicker: PaneId | null
   sidebar: boolean // the chat list as a drawer, on a narrow window
   sidebarHidden: boolean // the chat list collapsed, on a wide window
+  tools: ToolPane[] // the right-hand panes that are open, in the order they were opened
+  tool: ToolPane | null // the one in front
+  filePath: string | null // the file open in the Files pane
 }
 
 function readFlag(key: string): boolean {
@@ -72,7 +77,7 @@ const emptyPane = (): Pane => ({ activeId: null, entries: [], loading: false, co
 const initial: State = {
   app: null, loadError: null, online: false, offline: false, limits: {}, workflows: [], sessions: [], found: null, sections: [], known: {}, projects: [], project: readText('jarvis.project'), folderPicker: false, query: '', main: emptyPane(), side: null,
   busy: {}, effort: null, mode: 'auto', toast: null, settings: null, modelPicker: null, sidebar: false,
-  sidebarHidden: readFlag('jarvis.sidebarHidden'),
+  sidebarHidden: readFlag('jarvis.sidebarHidden'), tools: [], tool: null, filePath: null,
 }
 
 type TurnListener = (event: ServerEvent) => void
@@ -164,7 +169,11 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
     // so parts that were already saved (before a steering message) are not shown twice.
     const at = entries.findIndex((entry) => entry.key === `m${event.message_id}`)
     if (at !== -1) entries = entries.slice(0, at + 1)
-    else {
+    else if (event.origin && Array.isArray(event.content)) {
+      // Jarvis started this turn with its own message, such as a report from a session this chat started.
+      entries = [...entries, { role: 'user', key: `m${event.message_id}`, content: event.content as Block[], origin: event.origin as MessageOrigin,
+        messageId: event.message_id as number }]
+    } else {
       // The message just sent learns its stored id, so it can be edited later.
       const last = entries[entries.length - 1]
       const user = last?.role === 'user' ? last : entries[entries.length - 2]
@@ -184,8 +193,9 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
       else closed.splice(live, 1)
     }
     // A goal that is not met yet steers the turn too. It is Jarvis's own message, not one from the queue.
-    const origin: MessageOrigin = event.origin === 'goal' ? 'goal' : 'user'
-    const steering = origin === 'goal' ? -1 : pane.queue.findIndex((item) => item.steering)
+    // A report from a session the chat started steers it the same way.
+    const origin: MessageOrigin = event.origin === 'goal' || event.origin === 'session' ? event.origin : 'user'
+    const steering = origin !== 'user' ? -1 : pane.queue.findIndex((item) => item.steering)
     setPane(id, {
       entries: [...closed, { role: 'user', key: `m${event.message_id}`, content: event.content as Block[], origin },
         // The turn goes on with the same model; no new turn.start comes to say so.
@@ -221,12 +231,12 @@ function applyToPane(id: PaneId, event: ServerEvent): void {
 }
 
 /**
- * Add or replace a chat. Side chats are not in the list: the sidebar shows them under their chat,
+ * Add or replace a chat. Side chats and started sessions are not in the list: the sidebar shows them under their chat,
  * from `known`. Search results only get an update.
  */
 function upsertSession(session: Session): void {
   set({ known: { ...state.known, [session.id]: session } })
-  if (!session.side_of) {
+  if (!session.side_of && !session.parent) {
     const others = state.sessions.filter((item) => item.id !== session.id)
     set({ sessions: [session, ...others].sort((a, b) => b.updated_at - a.updated_at) })
   }
@@ -282,7 +292,22 @@ function handle(event: ServerEvent): void {
         setPane(id, { activeId: session.id })
       }
     }
+    const wasBusy = Boolean(state.busy[session.id])
+    const before = state.known[session.id]?.run
     upsertSession(session)
+    if (session.parent && (before === 'running' || before === 'waiting') && session.run && session.run !== 'running' && session.run !== 'waiting'
+      && !paneIds().some((id) => state[id]?.activeId === session.parent || state[id]?.activeId === session.id)) {
+      // A session finished while neither it nor its chat is open: its report waits in the chat.
+      toast(`The session "${session.title}" ${session.run === 'done' ? 'finished' : session.run === 'stopped' ? 'was stopped' : 'failed'}. Its report is in its chat.`)
+    }
+    if (session.busy && !wasBusy) {
+      // Jarvis started a turn in this chat itself (a session's report came back): follow it where it is shown.
+      set({ busy: { ...state.busy, [session.id]: true } })
+      for (const id of paneIds()) {
+        const pane = state[id] as Pane
+        if (pane.activeId === session.id && liveIndex(pane.entries) === -1) void actions.open(session.id, true, id)
+      }
+    }
     return
   }
   if (event.type === 'steer.result') {
@@ -627,6 +652,32 @@ export const actions = {
     if (state.side?.activeId === id) return
     set({ side: { ...emptyPane(), activeId: id, loading: true }, sidebar: false })
     await actions.open(id, true, 'side')
+  },
+
+  /** Stop the running turn of a chat that is not open here, such as a session this chat started. */
+  async stopSession(id: string): Promise<void> {
+    try {
+      await api.stopSession(id)
+    } catch (error) { fail(error) }
+  },
+
+  /** Open a right-hand pane, or bring it to the front; close it when it is already in front. */
+  toggleTool(kind: ToolPane): void {
+    if (state.tool === kind) return actions.closeTool(kind)
+    set({ tools: state.tools.includes(kind) ? state.tools : [...state.tools, kind], tool: kind })
+  },
+
+  showTool(kind: ToolPane): void {
+    set({ tools: state.tools.includes(kind) ? state.tools : [...state.tools, kind], tool: kind })
+  },
+
+  closeTool(kind: ToolPane): void {
+    const tools = state.tools.filter((item) => item !== kind)
+    set({ tools, tool: state.tool === kind ? tools[tools.length - 1] ?? null : state.tool })
+  },
+
+  openFile(path: string | null): void {
+    set({ filePath: path, tools: state.tools.includes('files') ? state.tools : [...state.tools, 'files'], tool: 'files' })
   },
 
   /** Fetch the row of a side chat, which the chat list leaves out. */

@@ -8,6 +8,7 @@ import type { ToolImage, ToolItem } from '../lib/types'
 import { CopyButton } from './Markdown'
 import { OpenWrittenPicture, Picture } from './Preview'
 import { isImagePath } from '../lib/preview'
+import { RunList } from './Sessions'
 
 function Diff({ text }: { text: string }) {
   return (
@@ -126,7 +127,8 @@ export const ToolCard = memo(function ToolCard({ tool }: { tool: ToolItem }) {
   const agent = SUB_AGENTS.has(tool.name)
   const lines = tool.status === 'running' && tool.output ? tool.output.trimEnd().split('\n') : []
   const tail = agent ? '' : lines.slice(-1).join('')
-  const activity = agent ? lines.slice(-10) : []
+  const runs = tool.runs ?? []
+  const activity = agent && !runs.length ? lines.slice(-10) : [] // a provider's sub-agent has no run view
   const outputBox = useRef<HTMLPreElement>(null)
   const live = tool.status === 'running'
 
@@ -161,6 +163,7 @@ export const ToolCard = memo(function ToolCard({ tool }: { tool: ToolItem }) {
       {detail && <div className="mono truncate pl-[22px] text-[12px] text-muted">{detail}</div>}
       {!expanded && tail && <div className="mono truncate pl-[22px] text-[12px] text-muted">{tail}</div>}
       {tool.images.length > 0 && <Pictures images={tool.images} />}
+      {runs.length > 0 && <RunList runs={runs} />}
       {!expanded && activity.length > 0 && (
         // What the sub-agents are doing right now: one line per start and per tool call.
         <ul className="space-y-0.5 pl-[22px] text-[12.5px] text-muted" aria-live="off">

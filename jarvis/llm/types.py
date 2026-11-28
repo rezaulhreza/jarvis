@@ -120,6 +120,27 @@ def state(data: dict[str, Any]) -> Event:
     return Event("state", {"state": data})
 
 
+# --- events the agent adds ---------------------------------------------------
+# A sub-agent run inside a tool call (``delegate``): ``id`` is the tool call, ``run`` the run's number in it.
+
+def run_start(tool_id: str, run: int, label: str) -> Event:
+    return Event("run.start", {"id": tool_id, "run": run, "label": label})
+
+
+def run_step(tool_id: str, run: int, step_id: str, name: str, summary: str) -> Event:
+    """A tool call the run makes."""
+    return Event("run.step", {"id": tool_id, "run": run, "step": step_id, "name": name, "summary": summary})
+
+
+def run_step_result(tool_id: str, run: int, step_id: str, output: str, is_error: bool) -> Event:
+    return Event("run.step.result", {"id": tool_id, "run": run, "step": step_id, "output": output, "is_error": is_error})
+
+
+def run_end(tool_id: str, run: int, status: str, report: str) -> Event:
+    """status: ok | error"""
+    return Event("run.end", {"id": tool_id, "run": run, "status": status, "report": report})
+
+
 def stop(reason: str) -> Event:
     """reason: end | tool_use | max_tokens | refusal | pause"""
     return Event("stop", {"reason": reason})

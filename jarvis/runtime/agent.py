@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from ..llm import ProviderError, Request, complete
+from ..llm import types as ev
 from ..llm.base import Provider
 from ..llm.convert import fit_images, transcript
 from ..llm.names import model_name
@@ -47,6 +48,10 @@ _GOAL_CHECK = ("Decide whether a goal has been met. Answer with MET or NOT MET o
                "say in one sentence what is still missing, or what shows that it is met. Judge only from the record.")
 SUBAGENT_STEPS = 30
 SWARM_WIDTH = 4  # sub-agents that run at the same time
+MAX_CHILDREN = 4  # sessions one chat may have running at the same time
+REPORT_GATHER = 1.5  # seconds an idle chat waits for more reports, so reports that arrive together share one turn
+REPORT_LIMIT = 2000  # characters of a session's last answer that go back to the chat that started it
+RUN_OUTPUT_LIMIT = 2000  # characters of a sub-agent step's output kept for the run view
 _SUMMARISE = ("Summarise the conversation below so the work can continue without it. Keep: what the user wants, "
               "decisions made, facts found, files and commands that matter, and what is still open. "
               "Write plain notes, no preamble.")
@@ -266,6 +271,8 @@ class Agent:
         self.grants: dict[str, set[str]] = {}  # session id -> keys allowed for the rest of the session
         self.reads: dict[str, dict[str, Any]] = {}  # session id -> files read in it, for the read-before-change rule
         self.on_session_change = None  # callback(session dict), set by a UI
+        self.inbox: dict[str, list[tuple[list[Block], dict[str, Any] | None]]] = {}  # session id -> reports that wait for its turn
+        self.gathering: dict[str, asyncio.TimerHandle] = {}  # session id -> the timer that hands it its reports
         self._limits_path = services.root / "usage.json"
 
     def limits(self) -> dict[str, Any]:
@@ -314,6 +321,110 @@ class Agent:
     def active(self, session_id: str) -> Turn | None:
         turn = self.turns.get(session_id)
         return turn if turn and not turn.done else None
+
+    # --- sessions started by a session -------------------------------------
+
+    def run_state(self, session: dict[str, Any]) -> str | None:
+        """running | waiting | done | error | stopped for a session another session started, else None.
+
+        waiting: its turn waits for the user to approve a tool call or to answer a question.
+        """
+        if not session.get("state", {}).get("parent"):
+            return None
+        turn = self.active(session["id"])
+        if turn:
+            return "waiting" if turn.waiting else "running"
+        return session["state"].get("run") or "done"
+
+    def start_child(self, parent_id: str, title: str, prompt: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start a separate session for a piece of work. It runs at the same time as the chat that started it.
+
+        The new session works in the parent's folder and is listed under it. When the turn ends, a short
+        report goes back to the parent (see ``_report``). Raises LookupError or RuntimeError with a reason.
+        """
+        store = self.services.store
+        parent = store.session(parent_id)
+        if parent is None:
+            raise LookupError("No such chat.")
+        if parent["state"].get("parent"):
+            raise RuntimeError("A session that another session started cannot start sessions of its own.")
+        children = [child for child in parent["state"].get("children") or [] if store.session(child)]
+        if sum(1 for child in children if self.active(child)) >= MAX_CHILDREN:
+            raise RuntimeError(f"This chat already has {MAX_CHILDREN} sessions running. Wait for one to finish.")
+        child = store.create_session(cwd=parent.get("cwd") or "")
+        store.update_session(child["id"], state={"parent": parent_id, "run": "running"})
+        store.update_session(parent_id, state={**store.session(parent_id)["state"], "children": children + [child["id"]]})
+        self.start_turn(child["id"], [{"type": "text", "text": prompt}], **(overrides or {}),
+                        title=title or None, report=True)
+        self.changed(parent_id)
+        self.changed(child["id"])
+        return store.session(child["id"]) or child
+
+    def changed(self, session_id: str) -> None:
+        """Tell the UIs that a session's row changed."""
+        session = self.services.store.session(session_id)
+        if session and self.on_session_change:
+            self.on_session_change(session)
+
+    def deliver(self, session_id: str, content: list[Block], report: dict[str, Any] | None = None) -> None:
+        """Give a chat a message from Jarvis: in its running turn, after that turn, or in a new turn.
+
+        ``report`` describes a session's report: the turn that takes the message emits it as ``child_report``.
+        """
+        turn = self.active(session_id)
+        if turn and turn.inject(content, "session", report):
+            return
+        self.inbox.setdefault(session_id, []).append((content, report))
+        if not turn and session_id not in self.gathering:  # wait a moment: other sessions may finish too
+            self.gathering[session_id] = asyncio.get_running_loop().call_later(REPORT_GATHER, self._hand_over, session_id)
+
+    def _hand_over(self, session_id: str) -> None:
+        """Give a chat the reports that waited for it: in its running turn, or in one new turn for all of them."""
+        self.gathering.pop(session_id, None)
+        waiting = self.inbox.pop(session_id, [])
+        if not waiting or self.services.store.session(session_id) is None:
+            return
+        turn = self.active(session_id)
+        if turn:
+            kept = [(content, report) for content, report in waiting if not turn.inject(content, "session", report)]
+            if kept:
+                self.inbox.setdefault(session_id, []).extend(kept)  # the turn hands them on when it ends
+            return
+        self.start_turn(session_id, [block for content, _ in waiting for block in content], origin="session",
+                        reports=[report for _, report in waiting if report])
+        self.changed(session_id)
+
+    def _turn_ended(self, turn: Turn, reason: str) -> None:
+        """After a turn: report a session's result to its parent, and hand on messages that wait for this chat."""
+        store = self.services.store
+        session = store.session(turn.session_id)
+        if session is None:
+            return
+        parent_id = session["state"].get("parent")
+        if parent_id:
+            run = {"end": "done", "cancelled": "stopped"}.get(reason, "error")
+            store.update_session(turn.session_id, state={**session["state"], "run": run})
+            self.changed(turn.session_id)
+            if turn.overrides.get("report") and store.session(parent_id):
+                self._report(parent_id, session, run, turn)
+        if timer := self.gathering.pop(turn.session_id, None):
+            timer.cancel()  # the reports go now, with this chat's leftovers
+        waiting = self.inbox.pop(turn.session_id, [])
+        waiting += [(content, report) for content, origin, report in turn.leftover if origin == "session"]
+        if waiting and reason != "cancelled":  # the user stopped this chat; do not start it again
+            joined = [block for content, _ in waiting for block in content]
+            self.start_turn(turn.session_id, joined, origin="session", reports=[r for _, r in waiting if r])
+            self.changed(turn.session_id)
+
+    def _report(self, parent_id: str, session: dict[str, Any], run: str, turn: Turn) -> None:
+        answer = "\n\n".join(b["text"] for b in turn.final if b.get("type") == "text" and b.get("text")).strip()
+        if len(answer) > REPORT_LIMIT:
+            answer = answer[:REPORT_LIMIT].rstrip() + "\n[... the rest is in the session]"
+        outcome = {"done": "finished", "stopped": "was stopped by the user", "error": "ended with an error"}[run]
+        text = (f"<session_report id=\"{session['id']}\" title=\"{session['title']}\">\n"
+                f"The session \"{session['title']}\" {outcome}.\n\n{answer or 'It gave no answer.'}\n</session_report>")
+        report = {"child_id": session["id"], "title": session["title"], "status": run, "report": answer}
+        self.deliver(parent_id, [{"type": "text", "text": text}], report)
 
     def undo(self, session_id: str) -> dict[str, Any]:
         """Put back the files the most recent turn with a checkpoint changed, and remove that checkpoint."""
@@ -576,7 +687,8 @@ class Turn:
         self._context: dict[str, Any] = {}
         self._dirty = False
         self._streamed: list[int] = []  # blocks of this step that were built from the stream
-        self._steering: list[tuple[list[Block], str]] = []  # (content, origin): "user", or "goal" for the harness
+        # (content, origin, report): origin "user", "goal" or "session"; report: a session's report, else None
+        self._steering: list[tuple[list[Block], str, dict[str, Any] | None]] = []
         self._questions: dict[str, asyncio.Future] = {}
         self._runs_tools = True
         self._hooks = Hooks(self.services.settings.section("hooks"))
@@ -584,6 +696,11 @@ class Turn:
         self._saved_id: int | None = None  # the last assistant message saved during the turn
         self._memory_changes: list[dict[str, Any]] = []  # memory changes this chat made during the turn
         self._reviewing = False  # True while this turn runs a memory review; a review's changes belong to it
+        self._parent: str | None = None  # the chat that started this session, when one did
+        self.final: list[Block] = []  # the blocks of the turn's last answer, kept after the turn is saved
+        self.leftover: list[tuple[list[Block], str, dict[str, Any] | None]] = []  # steering the turn ended before it took
+        self.activity = ""  # what a started session does now, for the card in its parent: "Reading app.py"
+        self.started_at = 0.0
         self.provider_id, self.model, self.mode, self.effort = "", "", "auto", None
         self._reported = ""  # the name of the model the provider says is answering
 
@@ -610,10 +727,21 @@ class Turn:
         False when the turn cannot take it (it has ended, or the provider runs its own loop);
         the caller then queues the message for after the turn.
         """
+        return self.inject(content, "user")
+
+    def inject(self, content: list[Block], origin: str, report: dict[str, Any] | None = None) -> bool:
+        """Add a message to the running turn, for the model's next step. origin: user, or session for a report."""
         if self.done or self._runs_tools:
             return False
-        self._steering.append((content, "user"))
+        self._steering.append((content, origin, report))
+        if report:
+            self._emit("child_report", **report)
         return True
+
+    @property
+    def waiting(self) -> bool:
+        """True while the turn waits for the user: an approval or a question."""
+        return any(not future.done() for future in [*self._approvals.values(), *self._questions.values()])
 
     def answer(self, question_id: str, answer: str) -> bool:
         future = self._questions.get(question_id)
@@ -674,13 +802,23 @@ class Turn:
             self._runs_tools = self.services.registry.get(provider_id).runs_tools
             self.mode = self.overrides.get("permission_mode") or chat["permission_mode"]
             self.effort = self.overrides.get("effort", chat["effort"])
+            self._parent = session["state"].get("parent")
             first = not store.messages(self.session_id)
-            user_id = store.add_message(self.session_id, "user", self.content)
+            origin = self.overrides.get("origin")  # a message Jarvis wrote, such as a session's report
+            reports = [report for report in self.overrides.get("reports") or [] if report]
+            meta = {"origin": origin, **({"reports": [_report_meta(r) for r in reports]} if reports else {})} if origin else None
+            user_id = store.add_message(self.session_id, "user", self.content, meta)
             store.update_session(self.session_id, provider=provider_id, model=model)
+            self.started_at = time.time()
             self._emit("turn.start", provider=provider_id, model=model, message_id=user_id, mode=self.mode,
-                       model_name=self.services.registry.known_name(provider_id, model))
+                       model_name=self.services.registry.known_name(provider_id, model), started_at=self.started_at,
+                       **({"origin": origin, "content": self.content} if origin else {}))
+            for report in reports:
+                self._emit("child_report", **report)
             if first:
-                self._set_title(_title_from(self.content))
+                self._set_title(self.overrides.get("title") or _title_from(self.content))
+            if self._parent:
+                self.agent.changed(self.session_id)  # a started session shows "running" again in the chat list
 
             await self._maybe_compact(session)
             await self._loop()
@@ -724,6 +862,8 @@ class Turn:
                 pass  # a second stop while the hook runs must still end the turn
             except Exception:
                 log.exception("on_stop hook failed")
+            self.final = list(self._blocks)
+            self.leftover = list(self._steering)
             self._emit("turn.end", reason=reason, error=error, message_id=assistant_id, usage=self._usage,
                        context=self._context, checkpoint=self._checkpoint.path is not None)
             # The memory review runs after the answer, so a slow local model never holds up the chat.
@@ -738,6 +878,10 @@ class Turn:
                     log.exception("memory review failed")
             self.services.memory.listeners.remove(self._on_memory)
             self._finish()
+            try:
+                self.agent._turn_ended(self, reason)
+            except Exception:
+                log.exception("could not hand on the end of the turn")
 
     async def _loop(self) -> None:
         services = self.services
@@ -751,6 +895,8 @@ class Turn:
             tools.append(self._delegate_tool(list(tools)))  # a copy: a sub-agent cannot delegate again
         tools.append(self._ask_tool())
         tools.append(self._todo_tool())
+        if not (services.store.session(self.session_id) or {}).get("state", {}).get("parent"):
+            tools.append(self._session_tool())  # one level only: a started session cannot start more
         tool_map = {tool.name: tool for tool in tools}
         fallbacks = [route for route in services.settings.chat["fallbacks"] if isinstance(route, str)]
         prune = self.provider_id != "anthropic"  # Anthropic caches the prefix, and a changed prefix loses the cache
@@ -828,7 +974,7 @@ class Turn:
                 return
             self._emit("notice", level="info", text=f"Goal not met yet. {reason}")
             self._steering.append(([{"type": "text", "text": f"The goal is not met yet.\nGoal: {goal}\nStill missing: {reason}\n"
-                                                              "Keep working until the goal is met."}], "goal"))
+                                                              "Keep working until the goal is met."}], "goal", None))
             await self._loop()
         self._emit("notice", level="warning", text="Jarvis stopped before the goal was met. The goal is still set. Send a message to go on.")
 
@@ -897,9 +1043,10 @@ class Turn:
                                                 "model_name": self._model_name(), "stop": "steered"})
             self._blocks = []
             self._streamed = []
-        for content, origin in self._steering:
+        for content, origin, report in self._steering:
             # A message the harness wrote is marked, so the UIs do not show it as if the user typed it.
-            message_id = store.add_message(self.session_id, "user", content, {"origin": origin} if origin != "user" else None)
+            meta = None if origin == "user" else {"origin": origin, **({"reports": [_report_meta(report)]} if report else {})}
+            message_id = store.add_message(self.session_id, "user", content, meta)
             self._emit("turn.steer", content=content, message_id=message_id, origin=origin)
         self._steering.clear()
         return True
@@ -951,6 +1098,9 @@ class Turn:
             data = dict(event.data)
             self._blocks.append({"type": "tool_use", **data})
             self._emit("tool.call", id=data["id"], name=data["name"], input=data["input"], origin=data["origin"])
+            if self._parent:  # the card in the parent chat says what this session does now
+                self.activity = activity(data["name"], data["input"])
+                self.agent.changed(self.session_id)
         elif kind == "tool.output.delta":
             self._emit("tool.output.delta", id=event["id"], text=event["text"])
         elif kind == "tool.result":
@@ -1089,7 +1239,8 @@ class Turn:
     async def _run_tools(self, calls: list[Block], tool_map: dict[str, Tool], cwd: str) -> None:
         reads = self.agent.reads.setdefault(self.session_id, {})
         context_for = lambda call: ToolContext(  # noqa: E731
-            cwd=cwd, emit=lambda text, call=call: self._emit("tool.output.delta", id=call["id"], text=text), reads=reads)
+            cwd=cwd, emit=lambda text, call=call: self._emit("tool.output.delta", id=call["id"], text=text), reads=reads,
+            call_id=call["id"])
         batch: list[Block] = []
 
         async def flush_batch() -> None:
@@ -1199,10 +1350,12 @@ class Turn:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._approvals[call.id] = future
         self._emit("approval.request", id=call.id, name=call.name, input=call.input, risk=call.risk, always=key)
+        self._waiting_changed()
         try:
             answer = await future
         finally:
             self._approvals.pop(call.id, None)
+            self._waiting_changed()
         if answer == "always":
             grants.add(key)
         self._emit("approval.resolved", id=call.id, decision=answer)
@@ -1218,18 +1371,26 @@ class Turn:
             if not tasks:
                 return ToolResult("Give `task` or `tasks`.", True)
             limit = asyncio.Semaphore(SWARM_WIDTH)
+            runs = [{"run": number, "label": _label(task), "status": "running", "report": "", "steps": []}
+                    for number, task in enumerate(tasks, 1)]
 
-            async def one(number: int, task: str) -> ToolResult:
+            async def one(record: dict[str, Any], task: str) -> ToolResult:
                 async with limit:
+                    self._run_event(ev.run_start(context.call_id, record["run"], record["label"]))
                     if context.emit and len(tasks) > 1:
-                        context.emit(f"▸ agent {number} started\n")
-                    return await self._subagent(task, tools, context)
+                        context.emit(f"▸ agent {record['run']} started\n")
+                    result = await self._subagent(task, tools, context, record)
+                    record["status"] = "error" if result.is_error else "ok"
+                    record["report"] = clip(result.output, RUN_OUTPUT_LIMIT * 2)
+                    self._run_event(ev.run_end(context.call_id, record["run"], record["status"], record["report"]))
+                    return result
 
-            results = await asyncio.gather(*(one(number, task) for number, task in enumerate(tasks, 1)))
+            results = await asyncio.gather(*(one(record, task) for record, task in zip(runs, tasks, strict=True)))
+            meta = {"runs": runs}
             if len(results) == 1:
-                return results[0]
+                return ToolResult(results[0].output, results[0].is_error, meta)
             report = "\n\n".join(f"## Agent {number}\n{result.output}" for number, result in enumerate(results, 1))
-            return ToolResult(report, all(result.is_error for result in results))
+            return ToolResult(report, all(result.is_error for result in results), meta)
 
         return Tool(
             "delegate",
@@ -1241,6 +1402,47 @@ class Turn:
                     "tasks": {"type": "array", "items": {"type": "string"},
                               "description": "Several independent tasks, run in parallel"}}),
             "safe", run)
+
+    def _run_event(self, event: Any) -> None:
+        """Show a sub-agent's progress in the transcript. A call a provider hosts has no id, so nothing shows."""
+        if event["id"]:
+            self._emit(event.type, **event.data)
+
+    def _session_tool(self) -> Tool:
+        async def run(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+            prompt = str(arguments.get("prompt") or "").strip()
+            if not prompt:
+                return ToolResult("Give `prompt`: the task, with all the context it needs.", True)
+            title = " ".join(str(arguments.get("title") or "").split())[:60] or _label(prompt)
+            overrides: dict[str, Any] = {"provider": self.provider_id, "model": self.model, "permission_mode": self.mode}
+            if self.effort:
+                overrides["effort"] = self.effort
+            try:
+                child = self.agent.start_child(self.session_id, title, prompt, overrides)
+            except (LookupError, RuntimeError) as exc:
+                return ToolResult(str(exc), True)
+            return ToolResult(f"Started the session \"{child['title']}\" (id {child['id']}). It runs on its own, at the same "
+                              "time as this chat. Its report comes back to this chat as a message when it finishes, so "
+                              "do not wait for it or check on it. Carry on, or end your answer.",
+                              meta={"session_id": child["id"], "title": child["title"]})
+
+        return Tool(
+            "start_session",
+            "Start a separate session for a piece of work that can run on its own while this chat goes on, for "
+            "example a fix, a review or a research task. The session works in this chat's folder, is listed under "
+            "this chat, and the user can open it, talk to it and stop it. It sees none of this conversation: put "
+            "everything it needs in `prompt`. Its short report comes back here when it finishes. Use it only for "
+            "independent work that does not edit the files another session or this chat edits. For a quick "
+            "look-up whose answer you need now, use delegate instead.",
+            schema({"title": {"type": "string", "description": "A short name for the session, at most 60 characters"},
+                    "prompt": {"type": "string", "description": "The task, with all the context it needs"}},
+                   ["title", "prompt"]),
+            "safe", run, hosted=True)
+
+    def _waiting_changed(self) -> None:
+        """A started session shows "waiting" in the chat list while it needs the user."""
+        if self._parent:
+            self.agent.changed(self.session_id)
 
     def _todo_tool(self) -> Tool:
         marks = {"pending": "[ ]", "in_progress": "[~]", "done": "[x]"}
@@ -1273,10 +1475,12 @@ class Turn:
             options = [str(option) for option in arguments.get("options") or []][:6]
             self._emit("question.request", id=question_id, question=str(arguments["question"]), options=options,
                        multiple=bool(arguments.get("multiple")))
+            self._waiting_changed()
             try:
                 answer = await future
             finally:
                 self._questions.pop(question_id, None)
+                self._waiting_changed()
             self._emit("question.resolved", id=question_id, answer=answer)
             return ToolResult(f"The user answered: {answer}" if answer else "The user gave no answer. Use your judgement.")
 
@@ -1291,13 +1495,18 @@ class Turn:
                    ["question"]),
             "safe", run, hosted=True)
 
-    async def _subagent(self, task: str, tools: list[Tool], context: ToolContext) -> ToolResult:
-        """Run a nested agent loop. Its tool calls go through the same approvals as the main turn."""
+    async def _subagent(self, task: str, tools: list[Tool], context: ToolContext,
+                        record: dict[str, Any] | None = None) -> ToolResult:
+        """Run a nested agent loop. Its tool calls go through the same approvals as the main turn.
+
+        ``record`` is the run's entry in the tool result's ``meta.runs``: its steps are added as they happen.
+        """
         provider = self.services.registry.get(self.provider_id)
         tool_map = {tool.name: tool for tool in tools}
         specs = [ToolSpec(t.name, t.description, t.parameters) for t in tools]
         blocks: list[Block] = []
         report = ""
+        run = record["run"] if record else 0
         try:
             for _ in range(SUBAGENT_STEPS):
                 messages: list[dict[str, Any]] = [{"role": "user", "content": [{"type": "text", "text": task}]}]
@@ -1324,7 +1533,15 @@ class Turn:
                 if not calls:
                     break
                 for item in calls:
+                    step = {"id": item["id"], "name": item["name"], "summary": _one_line(item.get("input") or {}),
+                            "status": "running", "output": ""}
+                    if record is not None:
+                        record["steps"].append(step)
+                        self._run_event(ev.run_step(context.call_id, run, step["id"], step["name"], step["summary"]))
                     result = await self._subagent_call(item, tool_map, context)
+                    if record is not None:
+                        step.update(status="error" if result.is_error else "ok", output=clip(result.output, RUN_OUTPUT_LIMIT))
+                        self._run_event(ev.run_step_result(context.call_id, run, step["id"], step["output"], result.is_error))
                     blocks.append({"type": "tool_result", "tool_use_id": item["id"], "output": result.output,
                                    "is_error": result.is_error, "origin": "client"})
         except ProviderError as exc:
@@ -1412,6 +1629,35 @@ def _one_line(arguments: dict[str, Any]) -> str:
         if isinstance(arguments.get(key), str):
             return " ".join(arguments[key].split())[:120]
     return ""
+
+
+def _report_meta(report: dict[str, Any]) -> dict[str, Any]:
+    """What a stored report message keeps about each report: enough to link to the session."""
+    return {key: report.get(key) for key in ("child_id", "title", "status")}
+
+
+_ACTIVITY = {"read_file": "Reading", "Read": "Reading", "write_file": "Writing", "Write": "Writing", "edit_file": "Editing",
+             "Edit": "Editing", "list_dir": "Listing", "glob": "Finding", "Glob": "Finding", "grep": "Searching for",
+             "Grep": "Searching for", "bash": "Running", "Bash": "Running", "web_search": "Searching the web for",
+             "WebSearch": "Searching the web for", "web_fetch": "Reading", "WebFetch": "Reading", "delegate": "Delegating",
+             "todo": "Updating the task list"}
+
+
+def activity(name: str, arguments: dict[str, Any]) -> str:
+    """One line that says what a tool call does, for a session's card: "Reading jarvis/tui/app.py"."""
+    verb = _ACTIVITY.get(name)
+    detail = _one_line(arguments if isinstance(arguments, dict) else {})
+    if len(detail) > 80:
+        detail = detail[:79].rstrip() + "…"
+    if verb is None:
+        return f"Using {name}" + (f" · {detail}" if detail else "")
+    return f"{verb} {detail}".strip() if verb != "Updating the task list" else verb
+
+
+def _label(task: str) -> str:
+    """A short name for a task: its first line, cut to 60 characters."""
+    line = " ".join(task.strip().splitlines()[0].split()) if task.strip() else "Task"
+    return line if len(line) <= 60 else line[:57].rstrip() + "…"
 
 
 def _title_from(content: list[Block]) -> str:

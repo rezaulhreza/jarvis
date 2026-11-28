@@ -22,7 +22,17 @@ export interface ToolMeta {
   path?: string
   url?: string
   via?: string
+  runs?: RunItem[] // delegate: one entry per sub-agent run
+  session_id?: string // start_session: the session it started
+  title?: string
 }
+
+/** A sub-agent run inside a delegate call, with the tool calls it made. */
+export interface RunItem { run: number; label: string; status: 'running' | 'ok' | 'error'; report: string; steps: RunStep[] }
+export interface RunStep { id: string; name: string; summary: string; status: 'running' | 'ok' | 'error'; output: string }
+
+/** The state of a session another chat started. waiting: it needs the user (an approval or a question). */
+export type RunState = 'running' | 'waiting' | 'done' | 'error' | 'stopped'
 
 export interface TurnError { kind: string; message: string; hint?: string; status?: number | null }
 /** How a turn is paid for (llm/pricing.py): a local runtime, a subscription, an API with a known price, or not known. */
@@ -36,7 +46,7 @@ export interface StoredMessage {
   content: Block[]
   meta: {
     provider?: string; model?: string; model_name?: string; usage?: Usage; stop?: string; error?: TurnError; origin?: MessageOrigin; checkpoint?: boolean
-    memory?: MemoryChange[]
+    memory?: MemoryChange[]; reports?: ReportRef[]
   }
   created_at: number
 }
@@ -57,6 +67,10 @@ export interface Session {
   todos?: Todo[]
   side_of?: string | null // on a side chat: the chat it was copied from
   side?: string | null // on a chat: its one side chat
+  parent?: string | null // on a session another chat started: that chat
+  children?: string[] // on a chat: the sessions it started
+  run?: RunState | null // on a session another chat started: what it is doing
+  activity?: string | null // while such a session runs: its latest tool call, "Reading app.py"
   totals?: Usage | null // tokens and cost of the whole chat so far; null before the first answer
   pinned?: boolean
   unread?: boolean // the user marked it as unread
@@ -171,6 +185,7 @@ export interface ToolItem {
   status: ToolStatus
   meta: ToolMeta
   images: ToolImage[]
+  runs?: RunItem[]
   approval?: { risk: string; always: string; decision?: string }
 }
 
@@ -207,9 +222,12 @@ export interface QuestionItem {
 export interface QueueItem { id: number; content: Block[]; steering: boolean }
 
 /** Who wrote a user message: the user, or Jarvis itself when a goal is not met yet. */
-export type MessageOrigin = 'user' | 'goal'
+export type MessageOrigin = 'user' | 'goal' | 'session'
 
-export interface UserEntry { role: 'user'; key: string; content: Block[]; origin?: MessageOrigin; messageId?: number }
+/** A report from a session the chat started, as a stored message keeps it. */
+export interface ReportRef { child_id: string; title: string; status: RunState }
+
+export interface UserEntry { role: 'user'; key: string; content: Block[]; origin?: MessageOrigin; messageId?: number; reports?: ReportRef[] }
 
 export interface AssistantEntry {
   role: 'assistant'
@@ -223,6 +241,7 @@ export interface AssistantEntry {
   usage?: Usage
   messageId?: number // the stored assistant message, once the turn is saved
   checkpoint?: boolean // the server can undo this turn's file changes
+  startedAt?: number // epoch seconds, for the elapsed time while the turn runs
 }
 
 export type Entry = UserEntry | AssistantEntry

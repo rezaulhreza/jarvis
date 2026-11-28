@@ -10,6 +10,7 @@ import type { AssistantEntry, Entry, Item, MemoryChange, QuestionItem, TurnError
 import { readAloud, useVoice, voiceSupport } from '../lib/voice'
 import { CopyButton, Markdown } from './Markdown'
 import { DocumentChip, FileMentions, Picture } from './Preview'
+import { PlanCard, ReportGroup, SessionCard } from './Sessions'
 import { ToolCard } from './ToolCard'
 
 const ERROR_TITLES: Record<string, string> = {
@@ -240,6 +241,26 @@ const UserMessage = memo(function UserMessage({ entry, filesAfter, idle }: { ent
   )
 })
 
+/** While a turn runs: moving dots, the time since it started and the tokens so far ("1m 15s · 4.2K tokens"). */
+function TurnFooter({ entry, label }: { entry: AssistantEntry; label: string | null }) {
+  const [now, setNow] = useState(() => Date.now() / 1000)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.floor(now - (entry.startedAt ?? now)))
+  const elapsed = seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`
+  const usage = entry.usage
+  const tokens = usage ? usage.input + usage.output + usage.cache_read + usage.cache_write : 0
+  return (
+    <div className="flex items-center gap-2 text-[13px] text-muted" role="status" aria-label={`Working for ${elapsed}`}>
+      <span className="working-dots" aria-hidden><span /><span /><span /></span>
+      {label && <span>{label}</span>}
+      <span className="tabular-nums">{elapsed}{tokens > 0 && ` · ${compactNumber(tokens)} tokens`}</span>
+    </div>
+  )
+}
+
 /** A message Jarvis sent itself because the chat's goal is not met yet. One quiet line, the full text on request. */
 const GoalNote = memo(function GoalNote({ entry }: { entry: UserEntry }) {
   const [open, setOpen] = useState(false)
@@ -350,15 +371,12 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage, retryId, fi
               : item.kind === 'tool' ? (item.name === ASK_USER ? null
                 : item.name === 'todo' ? <div key={item.id} className="text-[13px] text-muted">Updated the task list</div>
                   : item.name === 'memory' && item.status === 'ok' ? null // the memory note below says what changed
-                  : <ToolCard key={item.id} tool={item} />)
+                  : item.name === 'start_session' ? <SessionCard key={item.id} tool={item} />
+                    : <ToolCard key={item.id} tool={item} />)
                 : item.kind === 'question' ? <Question key={item.id} item={item} />
                   : item.kind === 'memory' ? <MemoryNote key={item.id} change={item.change} />
                     : <Notice key={item.id} item={item} />)}
-        {waitingForModel && (
-          <div className="flex items-center gap-2 text-[13.5px] text-muted" role="status">
-            <span className="pulse h-1.5 w-1.5 rounded-full bg-accent" aria-hidden /> {entry.items.length ? 'Working' : 'Starting'}
-          </div>
-        )}
+        {running && <TurnFooter entry={entry} label={waitingForModel ? (entry.items.length ? 'Working' : 'Starting') : null} />}
         {entry.status === 'cancelled' && (
           <div className="flex items-center gap-2 text-[13.5px] text-muted"><Square size={12} aria-hidden /> Stopped</div>
         )}
@@ -399,11 +417,36 @@ const Turn = memo(function Turn({ entry, isLast, canSpeak, hadImage, retryId, fi
   )
 })
 
+/**
+ * Reports from sessions show as one group per run of reports. A run is the report messages with nothing but
+ * Jarvis's own answers to them in between, so reports that arrive close together join one group.
+ */
+function isReportStart(entries: Entry[], index: number): boolean {
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const entry = entries[at]
+    if (entry.role === 'user') return entry.origin !== 'session'
+    if (entry.items.some((item) => item.kind === 'text' && item.text.trim())) return true
+  }
+  return true
+}
+
+function reportRun(entries: Entry[], index: number): UserEntry[] {
+  const run: UserEntry[] = []
+  for (let at = index; at < entries.length; at += 1) {
+    const entry = entries[at]
+    if (entry.role === 'user') {
+      if (entry.origin !== 'session') break
+      run.push(entry)
+    } else if (entry.items.some((item) => item.kind === 'text' && item.text.trim())) break
+  }
+  return run
+}
+
 /** The stored id of the user's message this answer replies to (a goal note is Jarvis's own, so it is skipped). */
 function askedBy(entries: Entry[], index: number): number | undefined {
   for (let at = index - 1; at >= 0; at -= 1) {
     const entry = entries[at]
-    if (entry.role === 'user' && entry.origin !== 'goal') return entry.messageId
+    if (entry.role === 'user' && (!entry.origin || entry.origin === 'user')) return entry.messageId
   }
   return undefined
 }
@@ -439,7 +482,7 @@ export function Transcript({ entries }: { entries: Entry[] }) {
   }
 
   // A new message from the user always brings the view down.
-  const lastUserKey = [...entries].reverse().find((entry) => entry.role === 'user' && entry.origin !== 'goal')?.key
+  const lastUserKey = [...entries].reverse().find((entry) => entry.role === 'user' && (!entry.origin || entry.origin === 'user'))?.key
   useEffect(() => {
     stick.current = true
     toBottom() // the scroll handler clears the "jump to latest" control
@@ -465,9 +508,11 @@ export function Transcript({ entries }: { entries: Entry[] }) {
           {entries.map((entry, index) =>
             entry.role === 'user'
               ? (entry.origin === 'goal' ? <GoalNote key={entry.key} entry={entry} />
+                : entry.origin === 'session' ? (isReportStart(entries, index) ? <ReportGroup key={entry.key} entries={reportRun(entries, index)} /> : null)
                 : <UserMessage key={entry.key} entry={entry} idle={idle} filesAfter={filesFrom(entries, index)} />)
               : <Turn key={entry.key} entry={entry} isLast={index === count - 1} canSpeak={canSpeak} hadImage={pictureBefore(entries, index)}
                 idle={idle} retryId={askedBy(entries, index)} filesAfter={filesFrom(entries, index)} />)}
+          <PlanCard />
         </div>
       </div>
       {away && (
