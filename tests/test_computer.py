@@ -441,6 +441,7 @@ def _installing(cli, monkeypatch, reply: str):
     monkeypatch.setattr(connectors, "BROWSER_PILOT_REPOSITORY", "https://example.com/browser-pilot.git")
     monkeypatch.setattr("jarvis.cli.sys.platform", "darwin")
     monkeypatch.setattr("jarvis.cli.time.sleep", lambda seconds: None)
+    monkeypatch.setattr("jarvis.cli.shutil.which", lambda name, *rest, **options: f"/usr/bin/{name}")  # git is there
     calls: list[tuple[list[str], dict[str, Any]]] = []
 
     def fake_call(command, **options):

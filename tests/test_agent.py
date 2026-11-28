@@ -12,6 +12,9 @@ from jarvis.runtime.tools import kill_tree
 
 from .conftest import call, run, say
 
+# On Windows only commands built into cmd.exe count as read-only. These tests name POSIX programs.
+posix_only = pytest.mark.skipif(os.name == "nt", reason="checks the POSIX command list")
+
 
 def kinds(events):
     return [event["type"] for event in events]
@@ -196,12 +199,13 @@ async def test_compaction_replaces_old_messages_with_a_summary(harness, services
 def test_permission_table():
     assert decide("auto", "safe") == "allow" and decide("auto", "edit") == "allow"
     assert decide("auto", "exec", {"command": "rm -rf build"}) == "ask" and decide("auto", "exec") == "ask"
-    assert decide("auto", "exec", {"command": "git status"}) == "allow"
+    assert decide("auto", "exec", {"command": "echo hello"}) == "allow"
     assert decide("bypass", "exec", {"command": "rm -rf build"}) == "allow"
     assert grant_key("bash", {"command": "git status"}) == "bash:git" and grant_key("write_file", {"path": "a"}) == "write_file"
     assert grant_key("Bash", {"command": "cd /x && rm -rf y"}) == "Bash:cd /x && rm -rf y"
 
 
+@posix_only
 def test_read_only_command_detection():
     for command in ("ls", "git log --oneline | head", "rg TODO src", "find . -name '*.py'", "cat a.txt | wc -l",
                     "cat a && echo --- && cat b", "ls || echo none"):
@@ -211,11 +215,13 @@ def test_read_only_command_detection():
         assert not is_read_only_command(command), command
 
 
+@posix_only
 def test_programs_that_can_run_or_write_something_are_not_read_only():
     for command in ("env", "env rm -rf build", "tree", "tree -o out.txt"):  # env runs any program; tree -o writes
         assert not is_read_only_command(command), command
 
 
+@posix_only
 def test_sort_with_an_output_file_is_not_read_only():
     for command in ("sort -o out.txt in.txt", "sort -uo out.txt in.txt", "sort -oout.txt in.txt", "sort --output=out.txt in.txt",
                     "sort --output out.txt in.txt", "sort in.txt --o=out.txt", "sort /O out.txt in.txt", "cat a | sort -o a"):
@@ -224,11 +230,13 @@ def test_sort_with_an_output_file_is_not_read_only():
         assert is_read_only_command(command), command
 
 
+@posix_only
 def test_uniq_with_an_output_file_is_not_read_only():
     assert not is_read_only_command("uniq in.txt out.txt") and not is_read_only_command("uniq -c in.txt out.txt")
     assert is_read_only_command("uniq") and is_read_only_command("uniq -c names.txt")
 
 
+@posix_only
 def test_date_that_sets_the_clock_is_not_read_only():
     for command in ("date 010100002030", "date -s tomorrow", "date -us tomorrow", "date --set=tomorrow", "date --s=tomorrow",
                     "date -u 010100002030"):
@@ -237,6 +245,7 @@ def test_date_that_sets_the_clock_is_not_read_only():
         assert is_read_only_command(command), command
 
 
+@posix_only
 def test_find_actions_that_write_or_run_are_not_read_only():
     for command in ("find . -fprintf out.txt %p", "find . -fprint0 out.txt", "find . -fls out.txt", "find . -fprint out.txt",
                     "find . -okdir rm {} +", "find . -execdir rm {} +"):
@@ -244,6 +253,7 @@ def test_find_actions_that_write_or_run_are_not_read_only():
     assert is_read_only_command("find . -name '*.py' -newer a.txt -print")
 
 
+@posix_only
 def test_options_that_run_a_program_or_write_a_file_are_not_read_only():
     for command in ("rg --pre ./run.sh TODO", "rg --pre=./run.sh TODO", "rg --hostname-bin ./run.sh TODO",
                     "git diff --output=patch.txt", "git log --output patch.txt", "file -C -m magic", "file --compile -m magic"):

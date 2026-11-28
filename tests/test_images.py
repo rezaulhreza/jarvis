@@ -257,7 +257,7 @@ def _get(client, session, path, **headers):
 def test_preview_serves_images_pdfs_and_text_inside_the_folder(preview):
     client, session, folder, _ = preview
     _png(folder / "dot.png")
-    (folder / "notes.md").write_text("# Notes\n")
+    (folder / "notes.md").write_bytes(b"# Notes\n")  # bytes, so Windows does not change the line ending
     (folder / "page.html").write_text("<script>alert(1)</script>")
     (folder / "doc.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
     image = _get(client, session, folder / "dot.png")
