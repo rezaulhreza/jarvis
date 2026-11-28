@@ -14,6 +14,7 @@ from typing import Any
 import click
 
 from . import __version__
+from .integrations import google as workspace
 
 _ROUTE_HELP = "provider or provider/model, for example ollama/qwen3 or claude/opus"
 
@@ -675,92 +676,121 @@ def computer_check():
         click.secho(problem, fg="yellow")
 
 
-_GWSCLI_LOGIN = ["auth", "login", "calendar"]  # the gwscli sign-in, with access to Google Calendar only
-_GWSCLI_GUIDE = "https://developers.google.com/workspace/guides/workspace-cli"
-_GWSCLI_PERSONAL = ("https://console.cloud.google.com/auth/overview/personal"
-                    "?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true")
-_CALENDAR_GUIDE = "https://github.com/rezaulhreza/jarvis/blob/main/docs/calendar.md"
+def _echo_output(found: workspace.GoogleState) -> None:
+    if found.output:
+        click.secho("gwscli auth status says:\n" + "\n".join("  " + line for line in found.output.splitlines()),
+                    dim=True)
 
 
-def _calendar_state() -> tuple[str, str, str]:
-    """Where Google Calendar through gwscli stands: (state, what to say, what gwscli printed). Changes nothing."""
-    executable = shutil.which("gwscli")
-    if executable is None:
-        return "missing", "gwscli, the Google Workspace command-line tool, is not installed.", ""
-    try:  # `gwscli auth status` shows the scopes the user granted
-        result = subprocess.run([executable, "auth", "status"], capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", stdin=subprocess.DEVNULL, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return "unknown", f"gwscli did not answer ({exc}).", ""
-    output = (result.stdout + "\n" + result.stderr).strip()
-    if result.returncode != 0:
-        return "not_signed_in", "gwscli is installed, but it is not signed in to Google.", output
-    if "calendar" not in output.lower():
-        return "no_calendar", "gwscli is signed in, but without access to the calendar.", output
-    return "ready", "gwscli is signed in with access to the calendar.", output
+def _echo_state(found: workspace.GoogleState) -> None:
+    click.echo(found.message)
+    if found.services:
+        click.echo(f"Services: {', '.join(found.services)}.")
+    _echo_output(found)
 
 
-def _echo_gwscli(output: str) -> None:
-    if output:
-        click.secho("gwscli auth status says:\n" + "\n".join("  " + line for line in output.splitlines()), dim=True)
+def _google_status(read) -> None:
+    found = read()
+    _echo_state(found)
+    if found.state == "ready":
+        click.echo("Ask Jarvis about your mail, calendar or files.")
+        return
+    click.echo("Next: jarvis google setup")
+    sys.exit(1)
+
+
+def _offer(tool: str, arguments: list[str], default: bool) -> bool:
+    """Run one sign-in command, after a yes. True when it ran and worked."""
+    if not click.confirm(f"Run `{' '.join([tool, *arguments])}` now?", default=default):
+        return False
+    code = subprocess.call([shutil.which(tool) or tool, *arguments])
+    if code != 0:
+        sys.exit(code)
+    return True
+
+
+def _gws_setup(found: workspace.GoogleState) -> None:
+    if not found.has_client:
+        click.echo("\ngws signs in with a Google sign-in client of your own. `gws auth setup` makes one. It needs\n"
+                   "Google's `gcloud` tool. Without `gcloud`, follow \"Manual OAuth setup\" in the gws README:\n"
+                   f"  {workspace.GWS_REPO}#manual-oauth-setup-google-cloud-console")
+        _offer("gws", ["auth", "setup"], default=False)
+    click.echo("\nThe sign-in is `gws auth login`. It opens Google in your browser. Choose only the services you want:\n"
+               "Google refuses a long list for a sign-in client that it has not verified.")
+    if _offer("gws", workspace.GWS_LOGIN, default=False):
+        _echo_state(workspace.google_state())
+
+
+def _gwscli_setup(found: workspace.GoogleState, read) -> None:
+    _echo_output(found)
+    if found.state == "not_signed_in":
+        click.echo("\ngwscli signs in with a Google sign-in client of your own. To make one:\n"
+                   f"  1. Open {workspace.GWSCLI_PERSONAL}\n"
+                   "  2. Choose a Google Cloud project, or create one.\n"
+                   "  3. Click Create Client, and download the client file.\n"
+                   "Then register the file with `gwscli auth setup`, which asks for the path to the file.\n"
+                   "If you registered a file before, skip this: `gwscli auth setup` removes the earlier sign-in.")
+        _offer("gwscli", ["auth", "setup"], default=True)
+    login = "gwscli " + " ".join(workspace.GWSCLI_LOGIN)
+    click.echo(f"\nThe sign-in is `{login}`. It prints a link. Open the link in your browser, choose your "
+               "Google account, and allow access to the calendar.\nFor another service, put its name in place "
+               "of `calendar`, for example `gwscli auth login gmail`.")
+    if _offer("gwscli", workspace.GWSCLI_LOGIN, default=True):
+        click.echo(read().message)
+
+
+def _google_setup(read) -> None:
+    found = read()
+    click.echo(found.message)
+    if found.state == "ready":
+        click.echo("Google Workspace is ready. Ask Jarvis about your mail, calendar or files.")
+        return
+    if found.state == "missing":
+        click.echo("\nInstall gws in one of these ways, then run `jarvis google setup` again.\n"
+                   "  macOS or Linux, with Homebrew:  brew install googleworkspace-cli\n"
+                   "  With Node.js 18 or later:       npm install -g @googleworkspace/cli\n"
+                   f"  Or download it from {workspace.GWS_REPO}/releases\n"
+                   f"Jarvis also works with gwscli, Google's own tool: {workspace.GWSCLI_GUIDE}")
+    elif found.tool == "gws" and found.state != "unknown":
+        # gws signs in again to add a service, so no_calendar uses the same steps.
+        _gws_setup(found)
+    elif found.tool == "gwscli" and found.state != "unknown":
+        _gwscli_setup(found, read)
+    click.echo(f"\nThe full guide: {workspace.GOOGLE_GUIDE}")
+
+
+@main.group()
+def google():
+    """Google Workspace through gws (or gwscli): Gmail, Calendar, Drive, Docs, Sheets and more."""
+
+
+@google.command("status")
+def google_status():
+    """Say whether the tool is installed and signed in, and which services it reaches. Changes nothing."""
+    _google_status(workspace.google_state)
+
+
+@google.command("setup")
+def google_setup():
+    """Show the steps to connect Google Workspace, and offer to run the sign-in."""
+    _google_setup(workspace.google_state)
 
 
 @main.group()
 def calendar():
-    """Google Calendar through gwscli, the Google Workspace command-line tool."""
+    """Google Calendar. The same as `jarvis google`, and it also checks access to the calendar."""
 
 
 @calendar.command("status")
 def calendar_status():
-    """Say whether gwscli is installed and signed in. Changes nothing."""
-    state, message, output = _calendar_state()
-    click.echo(message)
-    _echo_gwscli(output)
-    if state == "ready":
-        click.echo("Ask Jarvis what is on your calendar.")
-        return
-    click.echo("Next: jarvis calendar setup")
-    sys.exit(1)
+    """Say whether Jarvis can reach your calendar. Changes nothing."""
+    _google_status(workspace.calendar_state)
 
 
 @calendar.command("setup")
 def calendar_setup():
-    """Show the steps to connect Google Calendar, and offer to run the gwscli sign-in."""
-    state, message, output = _calendar_state()
-    click.echo(message)
-    if state == "ready":
-        click.echo("Calendar is ready. Ask Jarvis what is on your calendar.")
-        return
-    if state == "missing":
-        click.echo("\nInstall gwscli with Google's install script, then run `jarvis calendar setup` again.\n"
-                   "  macOS or Linux:  curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash\n"
-                   "  Windows, in PowerShell:\n"
-                   "    iex ((New-Object Net.WebClient).DownloadString('https://dl.google.com/workspace-cli/install.ps1'))\n"
-                   f"Google's guide, with the other ways to install: {_GWSCLI_GUIDE}")
-    elif state in ("not_signed_in", "no_calendar"):
-        _echo_gwscli(output)
-        executable = shutil.which("gwscli") or "gwscli"
-        if state == "not_signed_in":
-            click.echo("\ngwscli signs in with a Google sign-in client of your own. To make one:\n"
-                       f"  1. Open {_GWSCLI_PERSONAL}\n"
-                       "  2. Choose a Google Cloud project, or create one.\n"
-                       "  3. Click Create Client, and download the client file.\n"
-                       "Then register the file with `gwscli auth setup`, which asks for the path to the file.\n"
-                       "If you registered a file before, skip this: `gwscli auth setup` removes the earlier sign-in.")
-            if click.confirm("Run `gwscli auth setup` now?", default=True):
-                code = subprocess.call([executable, "auth", "setup"])
-                if code != 0:
-                    sys.exit(code)
-        login = "gwscli " + " ".join(_GWSCLI_LOGIN)
-        click.echo(f"\nThe sign-in is `{login}`. It prints a link. Open the link in your browser, choose your "
-                   "Google account, and allow access to the calendar.")
-        if click.confirm(f"Run `{login}` now?", default=True):
-            code = subprocess.call([executable, *_GWSCLI_LOGIN])
-            if code != 0:
-                sys.exit(code)
-            click.echo(_calendar_state()[1])
-            return
-    click.echo(f"\nThe full guide: {_CALENDAR_GUIDE}")
+    """Show the steps to connect Google Calendar, and offer to run the sign-in."""
+    _google_setup(workspace.calendar_state)
 
 
 @main.group()
