@@ -13,6 +13,8 @@
 - Each chat in the sidebar has a menu: pin, mark as unread, rename, fork, move to a section of your own, archive and delete. A chat that links to GitHub pull requests shows how many.
 - A new chat gets a short name by itself shortly after your first message. A name you give a chat stays. Set `chat.auto_title: false` to keep the first message as the name.
 - Your own messages have a copy button.
+- Cmd+N (Ctrl+N) starts a new chat in the desktop app. Cmd+Shift+O still works everywhere.
+- Context use shows as a ring next to the message box.
 - Files open in a preview: pictures, video, audio, PDF, web pages (in a sandbox, with their source), Markdown, code, CSV and Excel files with their sheets, and Word files. The preview works in the Files pane and for files in a chat.
 - Jarvis can make artifacts: a web page or app, an SVG, a diagram, a document, a table or a program, shown in an Artifacts pane beside the chat. An update is a new version, and each artifact can be copied, saved to a file or opened in the browser.
 - Jarvis saves and updates what it remembers about you from your chats. Each change shows in the chat and can be undone. Set `memory.auto: false` to save only when you ask.
@@ -20,6 +22,8 @@
 - The Connectors page shows Telegram and Google Workspace with their state and the command that sets them up.
 - The model picker lists the models of OpenCode, Gemini CLI and the other ACP agents, and of the Gemini API.
 - Jarvis shows the full name of the model that answered, such as "Sonnet 5.5", from what the provider reports.
+- Deepgram and ElevenLabs can do speech-to-text and speech. Deepgram's Flux and Aura voices both work. Both are for speech only and never show as a chat provider. [docs/voice.md](docs/voice.md) has the set-up steps, also for Groq.
+- You decide how speech is written. Replace words that speech-to-text gets wrong ("open code" to "OpenCode"), give speech services a list of names to expect, and remove "um", "uh" and words said twice by mistake. A Try box in the settings shows the result. It works with every speech engine, the built-in voice included.
 - The built-in voice downloads by itself when Jarvis first starts, and continues after an interrupted download. Settings and `jarvis voice` can unload it from memory, turn it off and on, and install it again.
 - The terminal UI scrolls with PageUp, PageDown, Shift+Up and Shift+Down, and keeps your place while answers arrive. Typing `/` opens a list of commands, and Tab completes a command.
 - `/copy` in the terminal UI copies the last answer, the whole chat (`/copy all`), the last code block (`/copy code`) or one message by its number.
@@ -31,6 +35,7 @@
 - Jarvis stops the programs it starts to read an agent's models, also after an error.
 - A side chat opens empty, like a new chat, but it knows the chat it came from. The copy is made when you send the first side message, so opening one and asking nothing leaves nothing behind.
 - `jarvis -p` waits for the sessions a chat starts and prints the chat's answer to their reports.
+- A question from OpenCode or another ACP agent shows in Jarvis's question card. Before, the agent could not ask and went on with a guess.
 
 ## 1.0.0
 
