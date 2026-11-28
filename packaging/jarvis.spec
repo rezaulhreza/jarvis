@@ -35,6 +35,16 @@ app = BUNDLE(
     icon=str(root / "packaging" / "icon.png"),
     bundle_identifier=os.environ.get("JARVIS_BUNDLE_ID", "local.jarvis.desktop"),
     version=version["__version__"],
-    info_plist={"NSHighResolutionCapable": True, "NSMicrophoneUsageDescription": "Jarvis uses the microphone for voice input.",
-                "LSMinimumSystemVersion": "11.0", "CFBundleShortVersionString": version["__version__"]},
+    # macOS ends the app when it asks for a protected resource without a usage description,
+    # so every permission the app can request needs its key here.
+    info_plist={
+        "NSHighResolutionCapable": True,
+        "LSMinimumSystemVersion": "11.0",
+        "CFBundleShortVersionString": version["__version__"],
+        "NSMicrophoneUsageDescription": "Jarvis uses the microphone for voice input.",
+        "NSCameraUsageDescription": "Jarvis uses the camera when you take a photo to send in a chat.",
+        "NSSpeechRecognitionUsageDescription": "Jarvis uses speech recognition for voice input.",
+        "NSAppleEventsUsageDescription": "Jarvis controls other apps when you turn on computer use and ask it to.",
+        "NSScreenCaptureUsageDescription": "Jarvis takes screenshots when you turn on computer use.",
+    },
 )
