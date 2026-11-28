@@ -23,6 +23,8 @@
 - The desktop app on macOS no longer quits when you open the camera. It also asks for permission before it uses speech recognition, screen capture or other apps.
 - Closing a project on the new chat screen hides it from the recent list only. The project stays in the sidebar.
 - Jarvis stops the programs it starts to read an agent's models, also after an error.
+- The side chat button no longer leaves a copy of the chat in the sidebar when you ask nothing. The copy is made when you send the first side message.
+- `jarvis -p` waits for the sessions a chat starts and prints the chat's answer to their reports.
 
 ## 1.0.0
 
