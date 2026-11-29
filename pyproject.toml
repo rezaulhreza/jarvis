@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jarvis-ai-assistant"
-version = "1.1.0"
+version = "1.2.0"
 description = "One AI agent on your own computer, for whatever you want done, with the model you choose"
 readme = "README.md"
 license = {text = "MIT"}
