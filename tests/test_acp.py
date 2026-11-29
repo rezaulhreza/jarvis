@@ -53,11 +53,22 @@ FAKE_AGENT = textwrap.dedent('''
                 return message["result"]["outcome"]
 
     print("fake agent starting", file=sys.stderr)
+    # Like OpenCode, which boots a server on one shared database: a second boot at the same time fails.
+    BOOT_LOCK = os.environ.get("FAKE_ACP_BOOT_LOCK")
+    if BOOT_LOCK:
+        try:
+            os.close(os.open(BOOT_LOCK, os.O_CREAT | os.O_EXCL))
+        except FileExistsError:
+            print("Error: SQLiteError: database is locked", file=sys.stderr)
+            sys.exit(1)
     sys.stdout.write("not json, ignored\\n")
     while True:
         message = read()
         method, params, mid = message.get("method"), message.get("params") or {}, message.get("id")
         if method == "initialize":
+            if BOOT_LOCK:
+                time.sleep(0.3)
+                os.remove(BOOT_LOCK)
             send({"id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {
                 "loadSession": True, "promptCapabilities": {"image": True}},
                 "authMethods": [{"id": "login", "name": "fake login"}]}})
@@ -286,6 +297,14 @@ async def test_errors_become_provider_errors(fake, monkeypatch):
     with pytest.raises(ProviderError) as signed_out:
         await _collect(provider, _request("hello", tmp_path))
     assert signed_out.value.kind == "signed_out" and "fake login" in signed_out.value.hint
+
+
+async def test_agents_that_start_at_the_same_time_boot_one_after_the_other(fake, monkeypatch):
+    # A chat's first turn and its title start the agent at the same moment.
+    provider, _, tmp_path = fake
+    monkeypatch.setenv("FAKE_ACP_BOOT_LOCK", str(tmp_path / "boot.lock"))
+    turns = await asyncio.gather(*(_collect(provider, _request("hello", tmp_path)) for _ in range(3)))
+    assert all(any(event.type == "thinking.delta" for event in events) for events in turns)
 
 
 async def test_a_command_that_is_not_an_agent_says_why(tmp_path):

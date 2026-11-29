@@ -14,6 +14,7 @@ import json
 import os
 import re
 import tempfile
+import weakref
 from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -41,6 +42,10 @@ _MODEL_LINE = re.compile(r"[\w.-]+/[\w./:@\[\]-]+")  # upstream/model; other lin
 _ERROR_WORDS = re.compile(r"error|unknown|invalid|not found|failed|denied|exception", re.IGNORECASE)
 # A desktop app does not get the shell's PATH, so the usual install folders are checked too.
 _FOLDERS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.opencode/bin")
+# One agent boots at a time, until it answers initialize. Each OpenCode process boots a server on one
+# shared database, and two boots at the same moment (a first turn and its title) fail: "database is locked".
+_BOOT_SECONDS = 15  # an agent that hangs at start holds up the next one no longer than this
+_BOOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Future] = weakref.WeakKeyDictionary()
 
 
 def command_of(provider: Provider) -> list[str]:
@@ -77,6 +82,23 @@ class _Agent:
             raise ProviderError("not_installed", f"The agent could not start: {exc}",
                                 f"Check that `{self._command[0]}` is installed, or change the acp command in settings.") from exc
         self._stderr_task = asyncio.create_task(self._drain_stderr())
+
+    async def open(self) -> dict[str, Any]:
+        """Start the agent and answer initialize, after any other agent that is still booting."""
+        loop = asyncio.get_running_loop()
+        while (booting := _BOOTS.get(loop)) is not None and not booting.done():
+            await asyncio.wait({booting}, timeout=_BOOT_SECONDS)
+            if not booting.done():
+                break
+        mine = _BOOTS[loop] = loop.create_future()
+        try:
+            await self.start()
+            init = await self.call("initialize", _initialize_params())
+        finally:
+            if not mine.done():
+                mine.set_result(None)
+        self.started = True
+        return init
 
     async def _drain_stderr(self) -> None:
         """Agents write logs to stderr. The last lines go into the error when the agent stops."""
@@ -158,10 +180,8 @@ async def _session_models(command: list[str]) -> tuple[list[ModelInfo], str]:
     """Open a session only to read its models, then delete it when the agent can. No prompt is sent."""
     with tempfile.TemporaryDirectory(prefix="jarvis-acp-", ignore_cleanup_errors=True) as folder:
         agent = _Agent(command, folder)
-        await agent.start()
         try:
-            init = await agent.call("initialize", _initialize_params())
-            agent.started = True
+            init = await agent.open()
             result = await agent.call("session/new", {"cwd": folder, "mcpServers": []})
             offered = _models_of(result)
             sessions = (init.get("agentCapabilities") or {}).get("sessionCapabilities") or {}
@@ -292,7 +312,6 @@ class AcpProvider(Provider):
             raise ProviderError("not_found", f"{self.spec.label} has no start command.",
                                 f"Set one with: jarvis config set {self.id} acp \"<command>\"")
         agent = _Agent(command, request.cwd or None)
-        await agent.start()
         turn = _Turn(agent, request)
         try:
             async for event in turn.run():
@@ -321,8 +340,7 @@ class _Turn:
     async def run(self) -> AsyncIterator[Event]:
         request = self.request
         cwd = os.path.abspath(request.cwd or os.getcwd())
-        init = await self.agent.call("initialize", _initialize_params())
-        self.agent.started = True
+        init = await self.agent.open()
         capabilities = init.get("agentCapabilities") or {}
         previous = request.state.get("session_id")
         seen = int(request.state.get("seen", 0)) if previous else 0
