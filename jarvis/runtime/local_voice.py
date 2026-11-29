@@ -1,9 +1,9 @@
 """The built-in voice: speech-to-text and text-to-speech on this computer.
 
-``jarvis voice setup`` downloads two small models into ``<data dir>/voice/``:
-Moonshine base for speech-to-text (English, MIT licence) and Kyutai's Pocket TTS
-for speech (CC-BY-4.0), with a few voices from Kyutai's voice set. sherpa-onnx
-runs both on the CPU. The engines load on first use and stay in memory until
+``jarvis voice setup`` downloads two models from the sherpa-onnx releases on GitHub into
+``<data dir>/voice/``: NVIDIA's Parakeet TDT 0.6B v3 for speech-to-text (25 European
+languages, CC-BY-4.0) and Kokoro v1.0 for speech (Apache 2.0), with its English voices.
+sherpa-onnx runs both on the CPU. The engines load on first use and stay in memory until
 ``unload``. The first start of the terminal UI, the web UI or the desktop app also
 downloads the models, in the background (``autostart``).
 
@@ -39,9 +39,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .config import data_dir
+from .kokoro_text import Phonemes
 
-STT_RATE = 16000  # what Moonshine expects
-TTS_RATE = 24000  # what Pocket TTS produces
+STT_RATE = 16000  # what Parakeet expects
+TTS_RATE = 24000  # what Kokoro produces
 INSTALL_HINT = "Run: jarvis voice setup"
 EXTRA_HINT = "Install it with: pip install 'jarvis-ai-assistant[voice]'"
 OFF_MESSAGE = "The built-in voice is off. Run: jarvis voice enable"
@@ -49,7 +50,6 @@ BUSY_MESSAGE = "Another Jarvis is already downloading the voice. Wait for it to 
 SKIP_VARIABLE = "JARVIS_NO_VOICE_DOWNLOAD"  # set it to stop the automatic download, whatever the settings say
 WATCH_SECONDS = 2.0  # how often a loaded engine looks for an unload request from another process
 _RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
-_VOICES = "https://huggingface.co/kyutai/tts-voices/resolve/323332d33f997de8394f24a193e1a76df720e01a"
 
 
 class VoiceError(Exception):
@@ -80,33 +80,29 @@ class Download:
 
 
 STT = Download(
-    "Moonshine base (speech-to-text)",
-    f"{_RELEASES}/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2",
-    "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891", 111266225,
-    "moonshine-base-en-2026-02-27", ("encoder_model.ort", "decoder_model_merged.ort", "tokens.txt", "LICENSE"))
+    "Parakeet TDT 0.6B v3 (speech-to-text)",
+    f"{_RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+    "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9", 487211443,
+    "parakeet-tdt-0.6b-v3-int8", ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt",
+                                  "LICENSE", "README.md"))
 
 TTS = Download(
-    "Pocket TTS (text-to-speech)",
-    f"{_RELEASES}/tts-models/sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
-    "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293", 98337865,
-    "pocket-tts-int8-2026-01-26", ("lm_flow.int8.onnx", "lm_main.int8.onnx", "encoder.onnx", "decoder.int8.onnx",
-                                   "text_conditioner.onnx", "vocab.json", "token_scores.json", "LICENSE", "README.md"))
+    "Kokoro v1.0 (text-to-speech)",
+    f"{_RELEASES}/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2",
+    "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653", 132353410,
+    "kokoro-int8-multi-lang-v1_0", ("model.int8.onnx", "voices.bin", "tokens.txt", "lexicon-gb-en.txt",
+                                    "lexicon-us-en.txt", "LICENSE", "README.md"))
 
-# Voices from Kyutai's voice set that may be used for any purpose (CC-BY-4.0).
-# Pocket TTS speaks in the voice of a short recording, so each voice is one small WAV file.
-VOICES: dict[str, Download] = {
-    name: Download(f"Voice {name}", f"{_VOICES}/{path}", sha, size, f"voices/{name}.wav")
-    for name, path, sha, size in (
-        ("alba", "alba-mackenna/casual.wav", "46264e83cb99115c3d210260e029117566d9c64f20266d10daa78107759ede3e", 958542),
-        ("anna", "vctk/p228_023_enhanced.wav", "0a6de25cf12bf1540beb85979f306a92be81fecc051c547c5395e7e5237a3856", 804630),
-        ("charles", "vctk/p254_023_enhanced.wav", "6b681a429198f16e378d53bccb08d06939da7b00144a7696111d4f8f76be7756", 639272),
-        ("eve", "vctk/p361_023_enhanced.wav", "396e7cbd066b0f3fb6d67fa26e7904076958239d736d4390f15b5fe88feb14cd", 671872),
-        ("george", "vctk/p315_023_enhanced.wav", "29a41f93bf5236e5b21501091d7774c255d5f3d4e62fa4f9fdf0a92a793c84ae", 642692),
-        ("jane", "vctk/p339_023_enhanced.wav", "2f12e7f155eb3118f55425394f1b049e5b1b67bdc9b3932c8ba4521420aeb84a", 759340),
-        ("michael", "vctk/p360_023_enhanced.wav", "b6743e9195e5e3fd34fe9d1633ae93f7ffab787b249e45f6467d7d6f7a6ee6ad", 751140),
-    )
-}
-DEFAULT_VOICE = "alba"
+# The English voices of Kokoro v1.0, by their speaker number in voices.bin. The first letter is
+# the accent (a American, b British) and the second is f for a woman, m for a man.
+VOICES: dict[str, int] = {name: number for number, name in enumerate((
+    "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river",
+    "af_sarah", "af_sky", "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx",
+    "am_puck", "am_santa", "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable", "bm_george",
+    "bm_lewis"))}
+DEFAULT_VOICE = "bf_emma"
+# What Jarvis 1.1 downloaded (Moonshine, Pocket TTS and its voices). A download deletes them.
+_OLD_TARGETS = ("moonshine-base-en-2026-02-27", "pocket-tts-int8-2026-01-26", "voices")
 
 
 def root() -> Path:
@@ -114,7 +110,7 @@ def root() -> Path:
 
 
 def catalog() -> list[Download]:
-    return [STT, TTS, *VOICES.values()]
+    return [STT, TTS]
 
 
 def _present(item: Download) -> bool:
@@ -135,10 +131,8 @@ def engine_installed() -> bool:
 
 
 def installed(what: str) -> bool:
-    """The model files for ``stt`` or ``tts`` are on disk (with at least one voice for tts)."""
-    if what == "stt":
-        return _present(STT)
-    return _present(TTS) and bool(voices())
+    """The model files for ``stt`` or ``tts`` are on disk."""
+    return _present(STT if what == "stt" else TTS)
 
 
 def ready(what: str) -> bool:
@@ -152,15 +146,15 @@ def require_engine() -> None:
 
 
 def voices() -> list[str]:
-    return [name for name, item in VOICES.items() if _present(item)]
+    return list(VOICES) if _present(TTS) else []
 
 
 def pick_voice(name: Any) -> str:
-    """A local voice name: the one asked for when Jarvis has it, else the default."""
-    available = voices() or [DEFAULT_VOICE]
-    if isinstance(name, str) and name.strip().lower() in available:
-        return name.strip().lower()
-    return DEFAULT_VOICE if DEFAULT_VOICE in available else available[0]
+    """A built-in voice: the one asked for, by its full name ("bf_emma") or its short one ("emma"), else the default."""
+    asked = name.strip().lower() if isinstance(name, str) else ""
+    if asked in VOICES:
+        return asked
+    return next((voice for voice in VOICES if asked and voice[3:] == asked), DEFAULT_VOICE)
 
 
 def not_ready_message(what: str) -> str:
@@ -246,7 +240,7 @@ def download(items: Iterable[Download] | None = None, progress: Progress | None 
     folder = root()
     with download_lock():
         folder.mkdir(parents=True, exist_ok=True)
-        for leftover in folder.glob(".unpack-*"):
+        for leftover in [*folder.glob(".unpack-*"), *(folder / name for name in _OLD_TARGETS)]:
             shutil.rmtree(leftover, ignore_errors=True)
         own = client is None
         client = client or httpx.Client(timeout=httpx.Timeout(60, connect=15), follow_redirects=True)
@@ -695,7 +689,7 @@ class Engine(Protocol):
 
 
 class SherpaEngine:
-    """Moonshine and Pocket TTS through sherpa-onnx. Each model loads on first use and stays loaded."""
+    """Parakeet and Kokoro through sherpa-onnx. Each model loads on first use and stays loaded."""
 
     def __init__(self, folder: Path | None = None, threads: int | None = None) -> None:
         self.folder = folder or root()
@@ -703,7 +697,7 @@ class SherpaEngine:
         self._lock = threading.Lock()
         self._stt: Any = None
         self._tts: Any = None
-        self._voices: dict[str, list[float]] = {}
+        self._phonemes: dict[bool, Phonemes] = {}  # British (True) or American word list, loaded on first use
         self._watcher: threading.Thread | None = None
 
     def loaded(self) -> list[str]:
@@ -712,7 +706,7 @@ class SherpaEngine:
     def _drop(self) -> bool:
         had = bool(self.loaded())
         self._stt = self._tts = None
-        self._voices = {}
+        self._phonemes = {}
         if had:
             gc.collect()  # the models are native memory, freed when the last reference goes
         return had
@@ -763,13 +757,15 @@ class SherpaEngine:
                     raise VoiceError(not_ready_message("stt"))
                 _, sherpa = self._imports()
                 path = self.folder / STT.target
-                self._stt = sherpa.OfflineRecognizer.from_moonshine_v2(
-                    encoder=str(path / "encoder_model.ort"), decoder=str(path / "decoder_model_merged.ort"),
-                    tokens=str(path / "tokens.txt"), num_threads=self.threads)
+                self._stt = sherpa.OfflineRecognizer.from_transducer(
+                    encoder=str(path / "encoder.int8.onnx"), decoder=str(path / "decoder.int8.onnx"),
+                    joiner=str(path / "joiner.int8.onnx"), tokens=str(path / "tokens.txt"),
+                    num_threads=self.threads, model_type="nemo_transducer")
                 self._watch()
             return self._stt
 
     def load_tts(self) -> Any:
+        """Kokoro. It gets phonemes from ``kokoro_text``, so it needs no word list of its own."""
         self._check_on()
         with self._lock:
             if self._tts is None:
@@ -777,14 +773,18 @@ class SherpaEngine:
                     raise VoiceError(not_ready_message("tts"))
                 _, sherpa = self._imports()
                 path = self.folder / TTS.target
-                model = sherpa.OfflineTtsModelConfig(pocket=sherpa.OfflineTtsPocketModelConfig(
-                    lm_flow=str(path / "lm_flow.int8.onnx"), lm_main=str(path / "lm_main.int8.onnx"),
-                    encoder=str(path / "encoder.onnx"), decoder=str(path / "decoder.int8.onnx"),
-                    text_conditioner=str(path / "text_conditioner.onnx"), vocab_json=str(path / "vocab.json"),
-                    token_scores_json=str(path / "token_scores.json")), num_threads=self.threads)
+                model = sherpa.OfflineTtsModelConfig(kokoro=sherpa.OfflineTtsKokoroModelConfig(
+                    model=str(path / "model.int8.onnx"), voices=str(path / "voices.bin"),
+                    tokens=str(path / "tokens.txt")), num_threads=self.threads)
                 self._tts = sherpa.OfflineTts(sherpa.OfflineTtsConfig(model=model, max_num_sentences=1))
                 self._watch()
             return self._tts
+
+    def phonemes(self, british: bool) -> Phonemes:
+        words = self._phonemes  # an unload swaps the dictionary, so keep hold of this one
+        if british not in words:
+            words[british] = Phonemes.load(self.folder / TTS.target, british)
+        return words[british]
 
     def _mono(self, pcm: bytes, rate: int, channels: int, target: int) -> Any:
         numpy, _ = self._imports()
@@ -811,30 +811,23 @@ class SherpaEngine:
             words.append(stream.result.text.strip())
         return " ".join(word for word in words if word).strip()
 
-    def _voice(self, name: str) -> list[float]:
-        voices = self._voices  # an unload swaps the dictionary, so keep hold of this one
-        if name not in voices:
-            path = self.folder / VOICES[name].target
-            if not path.is_file():
-                raise VoiceError(f"The voice {name} is not installed. {INSTALL_HINT}")
-            with wave.open(str(path)) as reader:
-                pcm, rate, channels = reader.readframes(reader.getnframes()), reader.getframerate(), reader.getnchannels()
-            voices[name] = self._mono(pcm, rate, channels, TTS_RATE).tolist()
-        return voices[name]
-
     def speak_pcm(self, text: str, voice: str, emit: Callable[[bytes], bool]) -> None:
         numpy, sherpa = self._imports()
+        voice = pick_voice(voice)
         tts = self.load_tts()
+        sentences = self.phonemes(voice.startswith("b")).sentences(text)
+        if not sentences:
+            return
         config = sherpa.GenerationConfig()
-        config.reference_audio = self._voice(pick_voice(voice))
-        config.reference_sample_rate = TTS_RATE
+        config.sid = VOICES[voice]
+        config.phoneme_codepoints = [[ord(c) for c in sentence] for sentence in sentences]
 
         def chunk(samples: Any, _progress: float) -> int:
             pcm = (numpy.clip(numpy.asarray(samples, dtype=numpy.float32), -1, 1) * 32767).astype("<i2").tobytes()
             return 1 if emit(pcm) else 0
 
         with self._lock:  # one synthesis at a time; sherpa-onnx is not made for parallel calls on one model
-            tts.generate(text, config, callback=chunk)
+            tts.generate("", config, callback=chunk)  # the phonemes are in the config
 
 
 _engine: Engine | None = None

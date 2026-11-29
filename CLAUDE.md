@@ -44,6 +44,7 @@ jarvis/
 │   ├── memory.py         # Memory files, skills, workflows
 │   ├── media.py          # Speech and image generation
 │   ├── local_voice.py    # Built-in speech to text and text to speech
+│   ├── kokoro_text.py    # Text as Kokoro phonemes for the built-in voice
 │   ├── transcript.py     # Transcript clean-up, replacements and vocabulary
 │   ├── projects.py       # Projects (folders the user opened)
 │   ├── prompts.py        # System prompt

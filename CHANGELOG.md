@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The built-in voice uses Parakeet TDT 0.6B v3 for speech-to-text and Kokoro v1.0 for speech. Parakeet understands English and 24 other European languages. Kokoro speaks with 28 British and American voices, and Emma is the default. Both download from the sherpa-onnx releases on GitHub. Jarvis reads numbers, money, times, names and short words in capitals aloud, also words that are not in Kokoro's word list. A voice from the old set falls back to Emma. Jarvis downloads the new models when it next starts, or with `jarvis voice setup`, and then deletes the old ones.
+
 ## 1.1.0
 
 ### New
