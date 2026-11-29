@@ -1198,7 +1198,7 @@ def voice_status():
         click.echo("The voice extra is not installed. Install it with: pip install 'jarvis-ai-assistant[voice]'")
     caps = media.capabilities(services.registry)
     section = services.settings.section("voice")
-    names = {"stt": ("Speech-to-text", "Moonshine base"), "tts": ("Text-to-speech", "Pocket TTS")}
+    names = {"stt": ("Speech-to-text", "Parakeet TDT 0.6B v3"), "tts": ("Text-to-speech", "Kokoro v1.0")}
     for what, (job, model) in names.items():
         engine = caps[f"{what}_engine"]
         if engine == "local":
@@ -1263,7 +1263,7 @@ def voice_reinstall(yes):
 
 @voice.command("say")
 @click.argument("text", nargs=-1, required=True)
-@click.option("--voice", "voice_name", help="A built-in voice, such as alba or george")
+@click.option("--voice", "voice_name", help="A built-in voice, such as bf_emma or am_adam")
 @click.option("-o", "--out", type=click.Path(dir_okay=False), help="Save the audio to this file instead of playing it")
 def voice_say(text, voice_name, out):
     """Say a sentence with the voice Jarvis uses, or save it to a file."""

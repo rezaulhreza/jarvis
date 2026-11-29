@@ -1,8 +1,8 @@
 # Voice
 
-Jarvis can listen and speak without sending your voice anywhere. It downloads a small speech-to-text model and a natural-sounding voice to your computer. The web UI, the desktop app and the terminal use them, the Telegram bot understands voice messages with them, and all of it works offline.
+Jarvis can listen and speak without sending your voice anywhere. It downloads a speech-to-text model and a natural-sounding voice to your computer. The web UI, the desktop app and the terminal use them, the Telegram bot understands voice messages with them, and all of it works offline.
 
-The built-in voice understands and speaks English. If you prefer a speech service, you can use one instead (see [Use another speech service](#use-another-speech-service)).
+The built-in voice understands English and 24 other European languages, and it speaks English with a British or an American accent. If you prefer a speech service, you can use one instead (see [Use another speech service](#use-another-speech-service)).
 
 ## Set it up
 
@@ -14,7 +14,7 @@ The built-in voice understands and speaks English. If you prefer a speech servic
 
 2. Start Jarvis. On the first start of the terminal UI, the web UI or the desktop app, the voice downloads in the background, and you can use Jarvis while it does. The install script downloads it during the install.
 
-The download is about 215 MB, and the files take about 345 MB in the `voice` folder of your data folder (`~/.jarvis/voice`). Jarvis checks every file against a checksum. If the download stops, for example because you close Jarvis or lose your connection, the next one continues where it stopped.
+The download is about 620 MB from the sherpa-onnx releases on GitHub, and the files take about 800 MB in the `voice` folder of your data folder (`~/.jarvis/voice`). Jarvis checks every file against a checksum. If the download stops, for example because you close Jarvis or lose your connection, the next one continues where it stopped.
 
 You see the progress in the window title of the desktop app, in the terminal where `jarvis web` runs, under Voice and images in the settings, and with `jarvis voice status`.
 
@@ -39,7 +39,7 @@ voice:
 
 You can also set the `JARVIS_NO_VOICE_DOWNLOAD` environment variable to `1`, for example before you run the install script. Jarvis also skips the download when your settings send both speech-to-text and speech to a server.
 
-The voice loads the first time you use it and then stays ready. While it is loaded, it uses about 1 GB of memory.
+The voice loads the first time you use it and then stays ready. While it is loaded, it uses about 1.2 GB of memory.
 
 To see what is installed and what Jarvis uses for speech, run `jarvis voice status`.
 
@@ -65,17 +65,25 @@ To hear the voice from the terminal, run:
 jarvis voice say "Good morning. Your first meeting starts at ten."
 ```
 
-Jarvis has seven voices: alba, anna, charles, eve, george, jane and michael. Alba is the default. To hear another one, add `--voice`:
+Jarvis has 28 voices: 8 British and 20 American. The first letter of a voice's name is its accent (`b` British, `a` American), and the second is `f` for a woman or `m` for a man. Emma (`bf_emma`) is the default.
+
+| Accent | Women | Men |
+|---|---|---|
+| British | alice, emma, isabella, lily | daniel, fable, george, lewis |
+| American | alloy, aoede, bella, heart, jessica, kore, nicole, nova, river, sarah, sky | adam, echo, eric, fenrir, liam, michael, onyx, puck, santa |
+
+To hear another one, add `--voice` with the full name or the short one:
 
 ```sh
-jarvis voice say --voice george "Good morning."
+jarvis voice say --voice bm_george "Good morning."
+jarvis voice say --voice heart "Good morning."
 ```
 
 To keep a voice, pick it under Voice and images in the settings of the web UI, or set it in your settings file:
 
 ```yaml
 voice:
-  voice: george
+  voice: bm_george
 ```
 
 To save the audio to a file in place of playing it, add `--out hello.wav`.
@@ -157,7 +165,6 @@ Deepgram and ElevenLabs are for speech only. Jarvis never offers them as a chat 
 
 The built-in voice is free. The models, the voices and the software that runs them cost nothing to download and use, and you need no account, key or paid plan. Jarvis downloads the models from their official locations. They are not part of Jarvis, and their own licences apply. Each licence below lets you use the files for any purpose, also commercially. The Creative Commons licence asks for credit to the authors, which this page gives.
 
-- Speech-to-text is Moonshine base, from Moonshine AI, under the MIT licence.
-- The voice is Pocket TTS, from Kyutai. Its weights are under the Creative Commons Attribution 4.0 licence (CC BY 4.0).
-- The voices come from Kyutai's voice set. Alba comes from its alba-mackenna recordings, and the other six are speakers from the VCTK corpus of the University of Edinburgh. All seven are under CC BY 4.0.
+- Speech-to-text is Parakeet TDT 0.6B v3, from NVIDIA, under the Creative Commons Attribution 4.0 licence (CC BY 4.0). Jarvis uses the int8 version that sherpa-onnx makes from it.
+- The voice is Kokoro v1.0 (Kokoro-82M), from hexgrad, with its voices and word lists, under the Apache 2.0 licence. Jarvis uses the int8 version that sherpa-onnx makes from it.
 - sherpa-onnx, which runs both models, is under the Apache 2.0 licence. PyAV, which reads browser and Telegram recordings, is under the BSD licence and includes FFmpeg under the LGPL. miniaudio, which uses the microphone and the speakers, is under the MIT licence.

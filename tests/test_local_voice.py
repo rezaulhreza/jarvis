@@ -43,10 +43,6 @@ def install_fake_models() -> None:
         folder.mkdir(parents=True, exist_ok=True)
         for name in item.keep:
             (folder / name).write_bytes(b"model")
-    for item in local_voice.VOICES.values():
-        path = local_voice.root() / item.target
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(local_voice.wav_bytes(b"\x00\x00" * 10, local_voice.TTS_RATE))
 
 
 @pytest.fixture
@@ -87,9 +83,9 @@ def test_installed_voice_is_the_default(services, engine):
 
 
 def test_a_server_route_wins_over_the_installed_voice(services, engine):
-    services.settings.set_section("voice", {"stt": "ollama/whisper", "tts": "local", "voice": "george"})
+    services.settings.set_section("voice", {"stt": "ollama/whisper", "tts": "local", "voice": "bm_george"})
     caps = media.capabilities(services.registry)
-    assert caps["stt_engine"] == "server" and caps["tts_engine"] == "local" and caps["voice"] == "george"
+    assert caps["stt_engine"] == "server" and caps["tts_engine"] == "local" and caps["voice"] == "bm_george"
 
 
 def test_local_before_set_up_says_what_to_do(services):
@@ -100,9 +96,10 @@ def test_local_before_set_up_says_what_to_do(services):
         asyncio.run(media.transcribe(services.registry, b"RIFF", "a.wav", "audio/wav"))
 
 
-def test_pick_voice_falls_back_to_the_default(engine):
-    assert local_voice.pick_voice("George ") == "george"
-    assert local_voice.pick_voice("alloy") == local_voice.DEFAULT_VOICE
+def test_pick_voice_takes_a_full_or_short_name_and_falls_back_to_the_default(engine):
+    assert local_voice.pick_voice("BM_George ") == "bm_george"
+    assert local_voice.pick_voice("adam") == "am_adam"
+    assert local_voice.pick_voice("alba") == local_voice.DEFAULT_VOICE == "bf_emma"  # a voice of the old model
     assert local_voice.pick_voice(None) == local_voice.DEFAULT_VOICE
 
 
@@ -117,11 +114,11 @@ def test_routes_without_a_speech_service_answer_one_plain_sentence(client):
 
 
 def test_speak_streams_wav_from_the_built_in_voice(client, engine):
-    response = client.post("/api/voice/speak", json={"text": "Hello there.", "voice": "jane"})
+    response = client.post("/api/voice/speak", json={"text": "Hello there.", "voice": "af_heart"})
     assert response.status_code == 200 and response.headers["content-type"] == "audio/wav"
     body = response.content
     assert body[:4] == b"RIFF" and body[8:12] == b"WAVE" and len(body) == 44 + 960
-    assert engine.spoken == [("Hello there.", "jane")]
+    assert engine.spoken == [("Hello there.", "af_heart")]
 
 
 def test_transcribe_reads_wav_with_the_built_in_voice(client, engine):
@@ -255,6 +252,16 @@ def test_download_checks_and_unpacks_only_the_named_files(services):
     assert (folder / "voices" / "one.wav").read_bytes() == wav
     assert not (folder.parent / "evil.txt").exists() and seen[-1] == ("Voice", len(wav))
     assert not [path for path in folder.iterdir() if path.name.startswith(".")]  # no temporary files left
+
+
+def test_a_download_deletes_the_models_of_the_old_voice(services):
+    data = archive_bytes({"top/a.onnx": b"weights", "top/tokens.txt": b"t"})
+    model, _ = fake_items(data, b"")
+    for name in ("moonshine-base-en-2026-02-27", "pocket-tts-int8-2026-01-26", "voices"):
+        (local_voice.root() / name).mkdir(parents=True)
+        (local_voice.root() / name / "file").write_bytes(b"old")
+    local_voice.download([model], client=mock_client({model.url: data}))
+    assert sorted(path.name for path in local_voice.root().iterdir()) == ["installed.json", "model"]
 
 
 def test_a_checksum_mismatch_deletes_the_download(services):

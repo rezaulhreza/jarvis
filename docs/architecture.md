@@ -80,7 +80,7 @@ A `ToolResult` can carry `images`, as base64 data with a media type. Screenshots
 
 ## Voice
 
-`jarvis/runtime/media.py` routes speech-to-text and text-to-speech either to a speech server named in the `voice` settings or to the built-in voice in `jarvis/runtime/local_voice.py`. The built-in voice runs two small models on the CPU with sherpa-onnx. `jarvis voice setup` downloads them into `~/.jarvis/voice/` and checks each file. They load on first use and stay in memory, and the core does not import any of this until voice is used. The terminal UI, the web server and the Telegram bot all call the same two functions.
+`jarvis/runtime/media.py` routes speech-to-text and text-to-speech either to a speech server named in the `voice` settings or to the built-in voice in `jarvis/runtime/local_voice.py`. The built-in voice runs two models on the CPU with sherpa-onnx: Parakeet for speech-to-text and Kokoro for speech. `jarvis voice setup` downloads them from the sherpa-onnx releases on GitHub into `~/.jarvis/voice/` and checks each file. `jarvis/runtime/kokoro_text.py` turns text into the phonemes that Kokoro reads, because sherpa-onnx drops each word that is not in Kokoro's word list. They load on first use and stay in memory, and the core does not import any of this until voice is used. The terminal UI, the web server and the Telegram bot all call the same two functions.
 
 ## Providers
 
