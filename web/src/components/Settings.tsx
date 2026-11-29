@@ -302,6 +302,14 @@ function Voice() {
   )
 }
 
+/** "bf_emma" as "Emma (British, woman)". The first letter is the accent, the second a woman or a man. */
+function voiceLabel(voice: string): string {
+  const match = /^([ab])([fm])_(.+)$/.exec(voice)
+  if (!match) return voice
+  const name = match[3].charAt(0).toUpperCase() + match[3].slice(1)
+  return `${name} (${match[1] === 'b' ? 'British' : 'American'}, ${match[2] === 'f' ? 'woman' : 'man'})`
+}
+
 /** The built-in voices, with a short sample of the chosen one. */
 function VoicePicker({ voices, current }: { voices: string[]; current: string }) {
   const [playing, setPlaying] = useState(false)
@@ -319,8 +327,8 @@ function VoicePicker({ voices, current }: { voices: string[]; current: string })
     <div>
       <span className="mb-1 block text-[13.5px] font-medium">Voice</span>
       <div className="flex gap-2">
-        <select className="field max-w-[14rem] capitalize" aria-label="Voice" value={current} onChange={(event) => void choose(event.target.value)}>
-          {voices.map((voice) => <option key={voice} value={voice}>{voice}</option>)}
+        <select className="field max-w-[16rem]" aria-label="Voice" value={current} onChange={(event) => void choose(event.target.value)}>
+          {voices.map((voice) => <option key={voice} value={voice}>{voiceLabel(voice)}</option>)}
         </select>
         <button type="button" className="btn shrink-0" disabled={playing} onClick={() => void play()}>{playing ? 'Playing' : 'Play'}</button>
       </div>
