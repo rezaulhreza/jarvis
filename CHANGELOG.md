@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+### Fixed
+
+- Claude's sub-agents that run in the background no longer end as errors with "The turn ended before this sub-agent reported." Jarvis now waits for each one to report, and Claude answers again with the results.
+
 ## 1.2.0
 
 ### Changed
