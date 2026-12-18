@@ -195,12 +195,15 @@ class ClaudeCodeProvider(Provider):
         open_tools: dict[int, str] = {}  # block index -> tool id, for the message being streamed
         subagents = _SubAgents()
         finished = False
+        waited = False  # a turn ended while a background sub-agent was still running
         answering = ""  # the model id Claude Code reported last
         client = ClaudeSDKClient(options)
         try:
             await client.connect()
             await client.query(_as_stream(prompt))
-            async for message in client.receive_response():
+            # Not receive_response: a background sub-agent outlives the first result. Claude Code keeps
+            # it running and answers again when it reports, so the turn ends at a later result.
+            async for message in client.receive_messages():
                 if isinstance(message, StreamEvent):
                     if message.parent_tool_use_id:
                         continue  # a subagent's stream; its result arrives as a tool result
@@ -271,13 +274,22 @@ class ClaudeCodeProvider(Provider):
                     if info.status == "allowed_warning":
                         yield ev.notice("The Claude subscription is close to its usage limit.", "warning")
                 elif isinstance(message, ResultMessage):
+                    yield ev.state({"session_id": message.session_id, "seen": len(request.messages) + 1})
+                    if subagents.waiting() and not message.is_error:
+                        waited = True
+                        continue
                     finished = True
                     for event in subagents.unfinished():
                         yield event
-                    yield ev.state({"session_id": message.session_id, "seen": len(request.messages) + 1})
                     if message.is_error:
                         raise _result_error(message)
                     yield ev.stop("refusal" if message.stop_reason == "refusal" else "end")
+                    break
+            if waited and not finished:  # Claude Code stopped before the sub-agent reported
+                finished = True
+                for event in subagents.unfinished():
+                    yield event
+                yield ev.stop("end")
         except CLINotFoundError as exc:
             raise ProviderError("not_installed", "Claude Code was not found.", "Install it from claude.com/code") from exc
         except (CLIConnectionError, ProcessError) as exc:
@@ -359,6 +371,10 @@ class _SubAgents:
         status = getattr(message, "status", None) or data.get("status")
         report = getattr(message, "summary", None) or data.get("summary") or self._said[tool_id]
         return [self._end(tool_id, "ok" if status == "completed" else "error", str(report))]
+
+    def waiting(self) -> bool:
+        """Whether a background run is still open: Claude Code answers again when it reports."""
+        return any(tool_id in self._said for tool_id in self._background)
 
     def unfinished(self) -> list[Event]:
         """Claude Code stops when the turn does, so a run that is still open will not report."""

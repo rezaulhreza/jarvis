@@ -84,7 +84,7 @@ def play(monkeypatch, messages):
         async def query(self, prompt):
             pass
 
-        async def receive_response(self):
+        async def receive_messages(self):
             for message in messages:
                 yield message
 
@@ -170,6 +170,29 @@ async def test_a_background_agent_ends_when_its_notification_arrives(monkeypatch
     assert kinds.index("tool.result") < kinds.index("run.step") < kinds.index("run.end")
     [end] = of(events, "run.end")
     assert (end["status"], end["report"]) == ("ok", "I counted to 1.")
+
+
+async def test_the_turn_waits_for_a_background_agent_that_outlives_the_first_result(monkeypatch):
+    """Claude Code ends the turn, keeps the sub-agent running, then answers again when it reports."""
+    launched = user([sdk.ToolResultBlock(COUNT, "Async agent launched.", None)], record={"status": "async_launched"})
+    events = await stream(monkeypatch, [
+        assistant(agent_call(COUNT, "Count to 3", run_in_background=True)),
+        launched,
+        assistant(sdk.TextBlock("It is running.")),
+        done(),
+        assistant(sdk.ToolUseBlock("in1", "Bash", {"command": "echo 1"}), parent=COUNT),
+        user([sdk.ToolResultBlock("in1", "1", False)], parent=COUNT),
+        notification(COUNT, "completed", "I counted to 1."),
+        assistant(sdk.TextBlock("The count is done.")),
+        done(),
+        assistant(sdk.TextBlock("never read")),
+    ])
+
+    [end] = of(events, "run.end")
+    assert (end["status"], end["report"]) == ("ok", "I counted to 1.")
+    texts = [e["block"]["text"] for e in of(events, "block") if e["block"]["type"] == "text"]
+    assert texts == ["It is running.", "The count is done."]
+    assert [e["type"] for e in events].count("stop") == 1 and events[-1]["type"] == "stop"
 
 
 async def test_a_background_agent_that_never_reports_ends_as_an_error(monkeypatch):
