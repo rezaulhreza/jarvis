@@ -1,5 +1,5 @@
 import { learnModelName } from './format'
-import type { AppState, Block, ChatMarks, ChatSettings, FolderList, Limits, LocalVoice, MemoryChange, ModelRow, Project, ProviderRow, RewindResult, Section, Session, StoredMessage, UndoResult, UsageTotal, Workflow } from './types'
+import type { AppState, Block, ChatMarks, ChatSettings, Checked, FolderList, Limits, ListedAI, LocalVoice, MemoryChange, ModelRow, Project, ProviderRow, RewindResult, Section, Session, StoredMessage, UndoResult, UsageReport, Workflow } from './types'
 
 /** One folder of a project in the Files pane. Paths are relative to the root. */
 export interface FileTree { root: string; path: string; entries: { name: string; path: string; dir: boolean; size: number | null }[]; more: number }
@@ -91,7 +91,12 @@ const learnRoute = (row: { provider?: string | null; model?: string | null; mode
 
 export const api = {
   state: () => named(request<AppState>('/api/state'), (app) => learnRoute(app.chat)),
-  usage: (refresh = false) => request<{ limits: Limits[]; totals: UsageTotal[] }>(`/api/usage${refresh ? '?refresh=1' : ''}`),
+  usage: (refresh = false) => request<{ limits: Limits[] }>(`/api/usage${refresh ? '?refresh=1' : ''}`),
+  usageReport: (days: number, provider: string | null) =>
+    request<UsageReport>(`/api/usage/report?days=${days}${provider ? `&provider=${encodeURIComponent(provider)}` : ''}`),
+  catalog: () => request<{ providers: ListedAI[] }>('/api/catalog'),
+  checkProvider: (fields: { id?: string; api_key?: string; base_url?: string; label?: string }) => request<Checked>('/api/providers/check', json('POST', fields)),
+  tryModel: (id: string, model: string) => request<Checked>(`/api/providers/${encodeURIComponent(id)}/try`, json('POST', { model })),
   setChat: (fields: Partial<ChatSettings>) => named(request<ChatSettings>('/api/chat', json('PUT', fields)), learnRoute),
   setSection: (section: string, fields: Record<string, string | boolean | string[] | Record<string, string> | null>) =>
     request<Record<string, unknown>>(`/api/settings/${section}`, json('PUT', fields)),

@@ -4,21 +4,21 @@ import clsx from 'clsx'
 import { api, ApiError } from '../lib/api'
 import { BUILT_IN_COMMANDS } from '../lib/commands'
 import type { BuiltinConnector, Connector, Skill } from '../lib/api'
-import { compactNumber, count, exactTime, KIND_LABELS, relativeTime, untilTime } from '../lib/format'
+import { count } from '../lib/format'
 import { actions, fail, toast, useStore } from '../lib/store'
 import type { SettingsTab } from '../lib/store'
-import type { Limits, ProviderRow, UsageTotal, Workflow } from '../lib/types'
+import type { Workflow } from '../lib/types'
 import { Dialog } from './Dialog'
+import { Providers } from './Providers'
+import { Field, SavedInput, Section } from './SettingsParts'
+import { UsagePage } from './UsagePage'
 import { WakeSetting } from './WakeWord'
 import { LocalVoiceSettings } from './LocalVoice'
 import { VoiceWords } from './VoiceWords'
 import { sampleVoice } from '../lib/voice'
 
-// One empty list while the app loads: a new array on every read would make React render again and again.
-const NO_PROVIDERS: ProviderRow[] = []
-
 const TABS: { id: SettingsTab; label: string }[] = [
-  { id: 'models', label: 'Models' },
+  { id: 'models', label: 'AIs' },
   { id: 'routing', label: 'Routing' },
   { id: 'voice', label: 'Voice and images' },
   { id: 'web', label: 'Web tools' },
@@ -30,193 +30,6 @@ const TABS: { id: SettingsTab; label: string }[] = [
   { id: 'memory', label: 'Memory' },
   { id: 'usage', label: 'Usage' },
 ]
-
-function Field({ label, help, children }: { label: string; help?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <label className="block">
-      <span className="mb-1 block text-[13.5px] font-medium">{label}</span>
-      {children}
-      {help && <span className="mt-1 block text-[13px] leading-snug text-muted">{help}</span>}
-    </label>
-  )
-}
-
-function Section({ title, intro, children }: { title: string; intro?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <section className="mb-7">
-      <h3 className="text-[15px] font-semibold">{title}</h3>
-      {intro && <p className="mt-0.5 text-[13.5px] text-muted">{intro}</p>}
-      <div className="mt-3 space-y-3">{children}</div>
-    </section>
-  )
-}
-
-/** A text setting that saves when the field loses focus or Enter is pressed. */
-function SavedInput({ value, onSave, placeholder, type = 'text', label }: {
-  value: string; onSave: (value: string) => Promise<unknown>; placeholder?: string; type?: string; label?: string
-}) {
-  const [draft, setDraft] = useState(value)
-  const [saving, setSaving] = useState(false)
-  useEffect(() => setDraft(value), [value])
-  async function save() {
-    if (draft.trim() === value.trim()) return
-    setSaving(true)
-    try {
-      await onSave(draft.trim())
-    } catch (error) {
-      fail(error)
-      setDraft(value)
-    } finally {
-      setSaving(false)
-    }
-  }
-  return (
-    <span className="relative block">
-      <input className="field mono !text-[13px]" type={type} value={draft} placeholder={placeholder} aria-label={label} autoComplete="off" spellCheck={false}
-        onChange={(event) => setDraft(event.target.value)} onBlur={() => void save()}
-        onKeyDown={(event) => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur() }} />
-      {saving && <Loader2 size={14} className="spin absolute right-2.5 top-2.5 text-muted" aria-label="Saving" />}
-    </span>
-  )
-}
-
-// --- models ----------------------------------------------------------------------
-
-function keyLine(row: ProviderRow): string {
-  if (row.key_source?.startsWith('env:')) return `Key from your environment (${row.key_source.slice(4)}).`
-  if (row.key_source === 'settings') return 'A key is saved in settings.'
-  if (row.needs_key) return row.key_env ? `No key. Paste one here, or set ${row.key_env}.` : 'No key.'
-  return ''
-}
-
-function ProviderCard({ row }: { row: ProviderRow }) {
-  const [key, setKey] = useState('')
-  const [saving, setSaving] = useState(false)
-  const agent = row.kind === 'agent' // another agent app: nothing to fill in here
-  const showKey = !agent && (row.needs_key || row.custom)
-  const showUrl = !agent && (row.kind === 'local' || row.custom)
-
-  async function run(task: () => Promise<unknown>, done: string) {
-    setSaving(true)
-    try {
-      await task()
-      await actions.refresh()
-      toast(done)
-    } catch (error) {
-      fail(error)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <div className="rounded-lg border border-line px-3.5 py-3">
-      <div className="flex items-start gap-2">
-        <span className={clsx('mt-[7px] h-2 w-2 shrink-0 rounded-full', row.ready ? 'bg-ok' : 'bg-line-strong')} aria-hidden />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <span className="font-medium">{row.label}</span>
-            <span className={clsx('text-[13px]', row.ready ? 'text-ok' : 'text-muted')}>{row.ready ? `Ready. ${row.detail}` : row.detail}</span>
-          </div>
-          {!row.ready && row.hint && <div className="text-[13.5px] text-ink-2 [overflow-wrap:anywhere]">{row.hint}</div>}
-          {/* With no key at all, the hint above already says where a key goes. */}
-          {keyLine(row) && !(!row.ready && row.hint && !row.key_source) && <div className="text-[13px] text-muted">{keyLine(row)}</div>}
-        </div>
-        {row.custom && (
-          <button type="button" className="icon-btn shrink-0" aria-label={`Remove ${row.label}`} title="Remove this server" disabled={saving}
-            onClick={() => void run(() => api.deleteProvider(row.id), 'Server removed.')}><Trash2 size={15} /></button>
-        )}
-      </div>
-      {row.kind === 'subscription' && (
-        <label className="mt-2.5 flex cursor-pointer items-start gap-2.5 pl-4 text-[13.5px]">
-          <input type="checkbox" role="switch" className="mt-1" checked={Boolean(row.lean)} disabled={saving}
-            onChange={(event) => void run(() => api.setProvider(row.id, { lean: event.target.checked }), 'Saved.')} />
-          <span>
-            <span className="font-medium">Fewer tools</span>
-            <span className="block text-muted">{row.lean ? 'Uses a small set of tools and leaves more room for the chat.' : 'Uses all of its own tools and your plugins.'}</span>
-          </span>
-        </label>
-      )}
-      {(showKey || showUrl) && (
-        <div className="mt-2.5 grid gap-2 pl-4 sm:grid-cols-2">
-          {showUrl && (
-            <SavedInput value={row.base_url ?? ''} label={`${row.label} address`} placeholder="http://localhost:11434/v1"
-              onSave={async (value) => { await api.setProvider(row.id, { base_url: value || null }); await actions.refresh() }} />
-          )}
-          {showKey && (
-            <form className="flex gap-2" onSubmit={(event) => {
-              event.preventDefault()
-              if (key.trim()) void run(() => api.setProvider(row.id, { api_key: key.trim() }), 'Key saved.').then(() => setKey(''))
-            }}>
-              <input className="field mono !text-[13px]" type="password" autoComplete="off" value={key} aria-label={`${row.label} API key`}
-                placeholder={row.key_source ? 'Paste a new key' : 'Paste the API key'} onChange={(event) => setKey(event.target.value)} />
-              <button type="submit" className="btn shrink-0" disabled={!key.trim() || saving}>Save</button>
-              {row.key_source === 'settings' && (
-                <button type="button" className="btn shrink-0" disabled={saving}
-                  onClick={() => void run(() => api.setProvider(row.id, { api_key: null }), 'Key removed.')}>Clear</button>
-              )}
-            </form>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function AddServer() {
-  const [id, setId] = useState('')
-  const [url, setUrl] = useState('')
-  const [key, setKey] = useState('')
-  const [saving, setSaving] = useState(false)
-  const valid = /^[a-z0-9][a-z0-9_-]*$/i.test(id) && /^https?:\/\/.+/.test(url.trim())
-  async function add(event: React.FormEvent) {
-    event.preventDefault()
-    if (!valid) return
-    setSaving(true)
-    try {
-      await api.setProvider(id, { base_url: url.trim(), api_key: key.trim() || null })
-      await actions.refresh()
-      setId(''); setUrl(''); setKey('')
-      toast('Server added.')
-    } catch (error) {
-      fail(error)
-    } finally {
-      setSaving(false)
-    }
-  }
-  return (
-    <form onSubmit={add} className="grid gap-2 rounded-lg border border-dashed border-line-strong p-3.5 sm:grid-cols-[9rem_1fr]">
-      <input className="field mono !text-[13px]" placeholder="name" aria-label="Server name" value={id} onChange={(event) => setId(event.target.value.trim())} />
-      <input className="field mono !text-[13px]" placeholder="https://host/v1" aria-label="Server address" value={url} onChange={(event) => setUrl(event.target.value)} />
-      <input className="field mono !text-[13px] sm:col-span-2" type="password" autoComplete="off" placeholder="API key, if the server needs one" aria-label="Server API key"
-        value={key} onChange={(event) => setKey(event.target.value)} />
-      <div className="sm:col-span-2"><button type="submit" className="btn" disabled={!valid || saving}>Add server</button></div>
-    </form>
-  )
-}
-
-function Models() {
-  const providers = useStore((state) => state.app?.providers ?? NO_PROVIDERS)
-  return (
-    <>
-      {(['local', 'subscription', 'api', 'agent'] as const).map((kind) => providers.some((row) => row.kind === kind) || kind === 'api' ? (
-        <Section key={kind} title={KIND_LABELS[kind]}
-          intro={kind === 'local' ? 'Models on this computer. Nothing leaves it.'
-            : kind === 'subscription' ? 'Sign in with the official app. Jarvis never sees your password.'
-              : kind === 'agent' ? 'Agent apps on this computer that you can chat with here.'
-                : 'A key from your environment is used before one saved here.'}>
-          {providers.filter((row) => row.kind === kind).map((row) => <ProviderCard key={row.id} row={row} />)}
-          {kind === 'api' && (
-            <div>
-              <div className="mb-1.5 mt-4 text-[13.5px] font-medium">Add an OpenAI-compatible server</div>
-              <AddServer />
-            </div>
-          )}
-        </Section>
-      ) : null)}
-    </>
-  )
-}
 
 // --- routing, voice, web ---------------------------------------------------------
 
@@ -923,75 +736,6 @@ function Memory() {
   )
 }
 
-// --- usage -----------------------------------------------------------------------
-
-function Usage() {
-  const [data, setData] = useState<{ limits: Limits[]; totals: UsageTotal[] } | null>(null)
-  useEffect(() => { api.usage(true).then(setData, fail) }, [])
-  if (!data) return <div className="text-muted">Loading</div>
-  return (
-    <>
-      <Section title="Subscription limits" intro="How much of each subscription you have used.">
-        {data.limits.length ? data.limits.map((item) => (
-          <div key={item.provider} className="rounded-lg border border-line px-3.5 py-3">
-            <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="font-medium">{item.label ?? item.provider}</span>
-              {item.plan && <span className="rounded border border-line px-1.5 text-[11.5px] text-muted">{item.plan}</span>}
-              {item.at ? <span className="ml-auto text-[12.5px] text-muted" title={exactTime(item.at)}>as of {relativeTime(item.at)}{relativeTime(item.at) === 'now' ? '' : ' ago'}</span> : null}
-            </div>
-            <div className="mt-2 space-y-1.5">
-              {item.windows.map((window) => {
-                const percent = Math.min(Math.round(window.used * 100), 100)
-                return (
-                  <div key={window.name} className="flex items-center gap-3 text-[13.5px]">
-                    <span className="w-20 shrink-0 truncate text-ink-2 sm:w-28">{window.name}</span>
-                    <span className="block h-1 min-w-12 flex-1 overflow-hidden rounded-full bg-line" role="img" aria-label={`${percent}% used`}>
-                      <span className={clsx('block h-full rounded-full', window.used >= 0.9 ? 'bg-danger' : window.used >= 0.7 ? 'bg-warn' : 'bg-accent')}
-                        style={{ width: `${Math.max(percent, 1)}%` }} />
-                    </span>
-                    <span className="mono w-10 shrink-0 text-right text-[12.5px]">{percent}%</span>
-                    <span className="shrink-0 text-right text-[12.5px] text-muted sm:w-32" title={window.resets_at ? exactTime(window.resets_at) : undefined}>
-                      {window.resets_at ? `resets ${untilTime(window.resets_at)}` : ''}
-                    </span>
-                  </div>
-                )
-              })}
-              {!item.windows.length && <div className="text-[13.5px] text-muted">No limits reported.</div>}
-            </div>
-          </div>
-        )) : <div className="text-[13.5px] text-muted">Limits show after your first chat with a subscription.</div>}
-      </Section>
-      <Section title="Used through Jarvis" intro="From the chats on this computer.">
-        {data.totals.length ? (
-          <div className="overflow-x-auto rounded-lg border border-line">
-            <table className="w-full text-left text-[13px]">
-              <thead className="bg-sunken text-muted">
-                <tr>
-                  <th className="px-3 py-1.5 font-medium">Provider</th><th className="px-3 py-1.5 font-medium">Model</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Turns</th><th className="px-3 py-1.5 text-right font-medium">Input</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Output</th><th className="px-3 py-1.5 text-right font-medium">Cost</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {data.totals.map((row) => (
-                  <tr key={`${row.provider}/${row.model}`}>
-                    <td className="px-3 py-1.5">{row.label}</td>
-                    <td className="px-3 py-1.5" title={row.model}>{row.model_name || row.model}</td>
-                    <td className="mono px-3 py-1.5 text-right text-[12.5px]">{row.turns}</td>
-                    <td className="mono px-3 py-1.5 text-right text-[12.5px]" title="Includes cached input">{compactNumber(row.input + row.cache_read + row.cache_write)}</td>
-                    <td className="mono px-3 py-1.5 text-right text-[12.5px]">{compactNumber(row.output)}</td>
-                    <td className="mono px-3 py-1.5 text-right text-[12.5px]">{row.cost_usd > 0 ? `$${row.cost_usd.toFixed(2)}` : ''}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : <div className="text-[13.5px] text-muted">Nothing yet.</div>}
-      </Section>
-    </>
-  )
-}
-
 export function SettingsDialog() {
   const tab = useStore((state) => state.settings) ?? 'models'
   const hasComputer = useStore((state) => Boolean(state.app?.sections.computer))
@@ -1008,7 +752,7 @@ export function SettingsDialog() {
           ))}
         </div>
         <div role="tabpanel" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4">
-          {tab === 'models' && <Models />}
+          {tab === 'models' && <Providers />}
           {tab === 'routing' && <Routing />}
           {tab === 'voice' && <Voice />}
           {tab === 'web' && <Web />}
@@ -1018,7 +762,7 @@ export function SettingsDialog() {
           {tab === 'workflows' && <Workflows />}
           {tab === 'knowledge' && <Knowledge />}
           {tab === 'memory' && <Memory />}
-          {tab === 'usage' && <Usage />}
+          {tab === 'usage' && <UsagePage />}
         </div>
       </div>
     </Dialog>

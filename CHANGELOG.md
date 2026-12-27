@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0
+
+### New
+
+- Settings has a list of 260 AIs with their logos. Search for one, click it, paste its key and pick a model. Jarvis tries the key before it saves it, and tries the model before new chats use it. Your own server goes in the same way, with its address.
+- The Usage tab shows what your AIs cost over 7, 30 or 90 days or a year: a chart by day, the cost and tokens of each AI, model and chat, what you paid and what your plans covered. Click an AI to see only that one.
+
+### Changed
+
+- When an AI does not report its cost, the Usage tab estimates it from public API prices and says so. The cost shown in a chat still comes only from the AI.
+
 ## 1.2.1
 
 ### Fixed

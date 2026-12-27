@@ -66,7 +66,9 @@ Jarvis reads `~/.jarvis/JARVIS.md` into every chat, for instructions that apply 
 
 `jarvis usage`, or `/usage` in a chat, shows the limits that your subscriptions report and the tokens that each model used through Jarvis.
 
-In the web UI, click the context meter to see the tokens of the chat, your subscription limits, what is left and when each limit resets. A local model shows that it costs nothing. Jarvis shows a cost only when the provider sends one with its answer, and it never estimates one.
+In the web UI, click the context meter to see the tokens of the chat, your subscription limits, what is left and when each limit resets. A local model shows that it costs nothing. The cost in a chat is the one that the provider sends with its answer.
+
+Settings, Usage shows the cost and the tokens over time: by day, by AI, by model and by chat. See [Cost](providers.md#cost) for how the estimates work. A deleted chat is not counted.
 
 ## The terminal UI
 

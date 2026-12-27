@@ -14,6 +14,7 @@ import json
 import mimetypes
 import os
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -23,8 +24,8 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from .. import __version__
-from ..llm import ProviderError
-from ..llm.catalog import BY_ID, flag
+from ..llm import ProviderError, complete
+from ..llm.catalog import BY_ID, KNOWN, LISTED, flag
 from ..runtime import computer, local_voice, media, transcript
 from ..runtime.agent import Agent, Turn
 from ..runtime.artifacts import ArtifactError
@@ -206,6 +207,10 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     async def usage(refresh: bool = False):
         return await agent.usage(refresh)
 
+    @app.get("/api/usage/report")
+    async def usage_report(days: int = 30, provider: str | None = None):
+        return await agent.usage_report(min(max(days, 1), 366), provider or None)
+
     @app.put("/api/chat")
     async def set_chat(body: dict[str, Any]):
         if body.get("permission_mode") not in (None, *PERMISSION_MODES):
@@ -250,6 +255,41 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
             services._knowledge = None  # reopen with the new embedding model
         return _sections(services)[section]
 
+    @app.get("/api/catalog")
+    async def catalog():
+        """Every AI that can be added: name, address, logo and the page where a key comes from."""
+        return {"providers": LISTED}
+
+    @app.post("/api/providers/check")
+    async def check_provider(body: dict[str, Any]):
+        """Try a key and an address before they are saved. A refusal is an answer here, not an error."""
+        def text(key: str) -> str | None:
+            return str(body.get(key) or "").strip() or None
+        base_url = text("base_url")
+        if base_url and urlparse(base_url).scheme not in ("http", "https"):
+            raise HTTPException(400, "The address must start with http:// or https://.")
+        started = time.monotonic()
+        try:
+            found = await services.registry.check(text("id") or "server", text("api_key"), base_url, text("label"))
+        except ProviderError as exc:
+            return {"ok": False, "kind": exc.kind, "error": exc.message, "hint": exc.hint}
+        return {"ok": True, "seconds": round(time.monotonic() - started, 2), "models": [model.to_dict() for model in found]}
+
+    @app.post("/api/providers/{provider_id}/try")
+    async def try_model(provider_id: str, body: dict[str, Any]):
+        """One very short answer from a model: some servers list their models with any key."""
+        model = str(body.get("model") or "")
+        if not model:
+            raise HTTPException(400, "Name a model.")
+        started = time.monotonic()
+        try:
+            await asyncio.wait_for(complete(services.registry.get(provider_id), model, "Reply with the word OK.", plain=True), 45)
+        except ProviderError as exc:
+            return {"ok": False, "kind": exc.kind, "error": exc.message, "hint": exc.hint}
+        except asyncio.TimeoutError:
+            return {"ok": False, "kind": "network", "error": "The model did not answer in 45 seconds.", "hint": ""}
+        return {"ok": True, "seconds": round(time.monotonic() - started, 2)}
+
     @app.get("/api/providers/{provider_id}/models")
     async def models(provider_id: str):
         provider = services.registry.get(provider_id)
@@ -259,7 +299,7 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     @app.put("/api/providers/{provider_id}")
     async def set_provider(provider_id: str, body: dict[str, Any]):
         saved = services.settings.provider(provider_id)
-        if provider_id not in BY_ID and not any(body.get(key) or saved.get(key) for key in ("base_url", "acp")):
+        if provider_id not in BY_ID and provider_id not in KNOWN and not any(body.get(key) or saved.get(key) for key in ("base_url", "acp")):
             raise HTTPException(400, "A custom provider needs a base_url, or an acp command for an ACP agent.")
         if not provider_id.replace("-", "").replace("_", "").isalnum():
             raise HTTPException(400, "A provider id is letters, digits, hyphens and underscores.")
@@ -279,6 +319,8 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     @app.delete("/api/providers/{provider_id}")
     async def delete_provider(provider_id: str):
         services.settings.remove_provider(provider_id)
+        if services.settings.chat["provider"] == provider_id and services.registry.spec(provider_id) is None:
+            services.settings.set_chat(provider=None, model=None)  # new chats go back to the first AI that is ready
         return {"ok": True}
 
     # --- sessions --------------------------------------------------------------

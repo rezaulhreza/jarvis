@@ -111,6 +111,7 @@ export interface ProviderRow {
   kind: 'local' | 'subscription' | 'api' | 'agent' // agent: another agent app, connected over ACP
   lean?: boolean // Claude and ChatGPT subscriptions: a small fixed tool set
   custom: boolean
+  saved: boolean // it has an entry in the settings
   needs_key: boolean
   key_env: string | null
   key_source: string | null
@@ -255,9 +256,25 @@ export type Entry = UserEntry | AssistantEntry
 
 export interface LimitWindow { name: string; used: number; resets_at: number | null }
 export interface Limits { provider: string; label?: string; plan?: string | null; at?: number; windows: LimitWindow[] }
-export interface UsageTotal {
-  provider: string; label: string; model: string; model_name?: string; turns: number
-  input: number; output: number; cache_read: number; cache_write: number; cost_usd: number
+/** An AI that can be added (jarvis/llm/providers.json). */
+export interface ListedAI {
+  id: string; name: string; about?: string; group: 'own' | 'maker' | 'host' | 'router' | 'local' | 'more'
+  url?: string; key_page?: string; logo?: string; colour?: string
+}
+
+/** The answer of POST /api/providers/check and /try: a refusal is an answer, not an error. */
+export type Checked = { ok: true; seconds: number; models: ModelRow[] } | { ok: false; kind: string; error: string; hint: string }
+
+/** partly: some of the tokens have no known price, so the cost is at least this much. */
+export interface Amount { tokens: number; cost: number | null; partly: boolean; answers: number }
+export interface UsageAI extends Amount { id: string; label: string; how: 'local' | 'plan' | 'agent' | 'key'; slot: number }
+export interface UsageBar extends Amount { day: string; parts: Record<string, Amount> }
+export interface UsageRow extends Amount { id: string; title: string; provider: string }
+export type TokenKind = 'input' | 'cache_read' | 'cache_write' | 'output'
+export interface UsageReport {
+  days: number; ais: UsageAI[]; total: Amount; bars: UsageBar[]; kinds: Record<TokenKind, { tokens: number; cost: number }>
+  models: UsageRow[]; chats: UsageRow[]; paid: number | null; covered: number | null; agents: number | null
+  estimated: boolean; prices_at: number | null
 }
 
 /** The answer of POST /api/sessions/{id}/rewind: the message handed back to edit. */

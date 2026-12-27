@@ -40,6 +40,8 @@ logs/
 *credentials*
 *secret*
 *token*
+# Logos of AIs with "token" in their name are pictures, not secrets.
+!web/public/ai-icons/**/*.svg
 config/secrets.yaml
 
 # OS
