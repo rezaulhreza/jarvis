@@ -23,6 +23,7 @@ from ..llm import types as ev
 from ..llm.base import Provider
 from ..llm.convert import fit_images, one_line, transcript
 from ..llm.names import model_name
+from ..llm.prices import Prices
 from ..llm.pricing import Meter, combine, shown_cost
 from ..llm.types import Approval, Block, ToolSpec
 from .checkpoints import TRACKED
@@ -31,6 +32,7 @@ from .prompts import system_prompt
 from .services import Services
 from .titles import Titles
 from .tools import Tool, ToolContext, ToolResult, clip, resolve, schema, validate
+from .usage_report import report as usage_page
 
 log = logging.getLogger("jarvis.agent")
 
@@ -277,6 +279,7 @@ class Agent:
         self.inbox: dict[str, list[tuple[list[Block], dict[str, Any] | None]]] = {}  # session id -> reports that wait for its turn
         self.gathering: dict[str, asyncio.TimerHandle] = {}  # session id -> the timer that hands it its reports
         self._limits_path = services.root / "usage.json"
+        self.prices = Prices(services.root / "prices.json")
 
     def limits(self) -> dict[str, Any]:
         """The last usage limits each subscription reported, kept between runs."""
@@ -311,6 +314,14 @@ class Agent:
                 "totals": [{**row, "label": labels.get(row["provider"], row["provider"]),
                             "model_name": self.services.registry.known_name(row["provider"], row["model"])}
                            for row in self.services.store.usage_totals()]}
+
+    async def usage_report(self, days: int, only: str | None = None) -> dict[str, Any]:
+        """What each AI used over some days, with its cost: see usage_report.py."""
+        await self.prices.refresh()
+        registry = self.services.registry
+        rows = await asyncio.to_thread(self.services.store.usage_rows)
+        return usage_page(rows, self.prices, days, only, {spec.id: (spec.label, spec.kind) for spec in registry.specs()},
+                      registry.known_name)
 
     def start_turn(self, session_id: str, content: list[Block], **overrides: Any) -> Turn:
         current = self.turns.get(session_id)

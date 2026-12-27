@@ -356,6 +356,21 @@ class Store:
                  for (provider, model), usages in groups.items()]
         return sorted(found, key=lambda entry: -(entry["input"] + entry["output"]))
 
+    def usage_rows(self) -> list[dict[str, Any]]:
+        """Every saved answer that says which AI gave it, oldest first: its time, chat, model and tokens."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT m.meta, m.created_at, m.session_id, s.title FROM messages m JOIN sessions s ON s.id = m.session_id "
+                "WHERE m.role = 'assistant' ORDER BY m.created_at, m.id").fetchall()
+        found = []
+        for row in rows:
+            meta = json.loads(row["meta"] or "{}")
+            if meta.get("provider") and not meta.get("copied"):
+                found.append({"at": row["created_at"], "session_id": row["session_id"], "title": row["title"],
+                              "provider": meta["provider"], "model": meta.get("model") or "",
+                              "model_name": meta.get("model_name") or "", "usage": meta.get("usage") or {}})
+        return found
+
     def session_totals(self, session_id: str) -> dict[str, Any]:
         """Tokens and cost of one chat so far, from its saved turns."""
         with self._lock:

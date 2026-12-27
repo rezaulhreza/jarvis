@@ -207,6 +207,10 @@ def create_app(services: Services | None = None, cwd: str | None = None) -> Fast
     async def usage(refresh: bool = False):
         return await agent.usage(refresh)
 
+    @app.get("/api/usage/report")
+    async def usage_report(days: int = 30, provider: str | None = None):
+        return await agent.usage_report(min(max(days, 1), 366), provider or None)
+
     @app.put("/api/chat")
     async def set_chat(body: dict[str, Any]):
         if body.get("permission_mode") not in (None, *PERMISSION_MODES):
