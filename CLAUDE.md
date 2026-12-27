@@ -24,7 +24,9 @@ jarvis/
 │   ├── types.py          # Blocks, events, Request, ProviderError
 │   ├── base.py           # The Provider interface
 │   ├── catalog.py        # The known providers
+│   ├── providers.json    # Every AI that can be added in settings
 │   ├── pricing.py        # Cost and billing from what a provider reports
+│   ├── prices.py         # Public API prices, for the estimates of the Usage tab
 │   ├── convert.py        # Shared wire-format helpers, images in tool results
 │   ├── openai_compat.py  # Every OpenAI-compatible server, local or cloud
 │   ├── anthropic_api.py  # Anthropic API (official SDK)
@@ -49,6 +51,7 @@ jarvis/
 │   ├── projects.py       # Projects (folders the user opened)
 │   ├── prompts.py        # System prompt
 │   ├── store.py          # Sessions and messages
+│   ├── usage_report.py   # The numbers of the Usage tab
 │   ├── services.py       # Wires everything together
 │   └── config.py         # Settings file
 ├── knowledge/        # Document extraction, chunking, search
@@ -101,7 +104,7 @@ A provider's `stream()` yields events (`jarvis/llm/types.py`). `runtime/agent.py
 
 ### Adding a provider
 
-An OpenAI-compatible provider is one `Spec` line in `jarvis/llm/catalog.py`. Anything else subclasses `Provider` in `jarvis/llm/base.py` and is built in `jarvis/llm/__init__.py`. An ACP agent needs no code: an entry with `acp: [command, ...]` in settings.
+An OpenAI-compatible provider is one line in `jarvis/llm/providers.json`, with its logo in `web/public/ai-icons`. Give it a `Spec` line in `jarvis/llm/catalog.py` too when it also reads a key from the environment. Anything else subclasses `Provider` in `jarvis/llm/base.py` and is built in `jarvis/llm/__init__.py`. An ACP agent needs no code: an entry with `acp: [command, ...]` in settings.
 
 ### Adding a tool
 

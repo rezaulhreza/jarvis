@@ -31,9 +31,17 @@ jarvis config set openai api_key
 
 Deepgram and ElevenLabs are for speech only, not chat. See [Voice](voice.md#use-another-speech-service).
 
+In the web UI, Settings, AIs lists every provider Jarvis knows, with its key page. Only the ones in this file's tables also read a key from the environment. The others use the key you save in settings, so a key from your environment never goes to a company you did not choose. Before Jarvis saves a key, it reads the list of models and asks for a model that does not exist, which costs nothing and shows a wrong key.
+
+The list is `jarvis/llm/providers.json`. To add a provider, add a line there and its logo to `web/public/ai-icons`.
+
 ## Cost
 
-Jarvis shows the cost of a chat only when the provider returns the cost with its answer. OpenRouter and xAI do. Other API providers return token counts only, so Jarvis shows the tokens and no cost. Local runtimes cost nothing. The Claude and ChatGPT subscriptions show as included in your plan.
+In a chat, Jarvis shows a cost only when the provider returns one with its answer. OpenRouter and xAI do. Local runtimes cost nothing. The Claude and ChatGPT subscriptions show as included in your plan.
+
+The Usage tab in Settings also estimates. When a provider returned no cost, Jarvis multiplies the tokens by the public API price of the model from [models.dev](https://models.dev), and the page says that the number is an estimate. For a subscription, the estimate is what the same answers would cost with an API key: you did not pay it. A model with no public price shows its tokens and no cost. A cost that a provider returned always wins over an estimate.
+
+Jarvis reads the price list at most once a day, when you open the Usage tab, and keeps a copy in its data folder. The request carries nothing about you or your chats.
 
 A server of your own counts as a paid API. If it runs on your machine, add `kind: local` to its entry in settings and Jarvis shows it as free.
 
