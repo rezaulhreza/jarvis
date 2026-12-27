@@ -19,7 +19,8 @@ export function Dialog({ title, onClose, children, className = '' }: {
       ref={ref}
       className={`sheet ${className}`}
       aria-label={title}
-      onClose={onClose}
+      // React also gives a parent the close event of a dialog inside it.
+      onClose={(event) => { if (event.target === event.currentTarget) onClose() }}
       onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation() }}
       onClick={(event) => { if (event.target === ref.current) ref.current?.close() }}
     >
