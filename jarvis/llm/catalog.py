@@ -1,9 +1,13 @@
-"""The providers Jarvis knows. Any other entry in settings with a ``base_url`` is
-treated as an OpenAI-compatible server, so a new one needs no code."""
+"""The providers Jarvis knows. ``SPECS`` are always there. ``providers.json`` lists many more, and one of
+those is a provider once the user adds it. Any other entry in settings with a ``base_url`` is treated as
+an OpenAI-compatible server, so a new one needs no code."""
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +71,18 @@ SPECS: tuple[Spec, ...] = (
 )
 
 BY_ID = {spec.id: spec for spec in SPECS}
+
+# What the "Add an AI" list shows: name, address, logo and the page where a key comes from.
+LISTED: list[dict[str, Any]] = json.loads((Path(__file__).parent / "providers.json").read_text(encoding="utf-8"))
+
+# The listed providers that are not in SPECS. Their keys come from settings only, never from the environment:
+# a variable such as OPENAI_API_KEY must not go to another company's server.
+KNOWN = {
+    row["id"]: Spec(row["id"], row["name"], "local" if row["group"] == "local" else "api", "openai", row["url"],
+                    needs_key=row["group"] != "local",
+                    help=f"Start {row['name']} and load a model" if row["group"] == "local" else "")
+    for row in LISTED if row["id"] not in BY_ID
+}
 
 # Order used to pick a provider on first run: local first, then sign-ins, then keys.
 # An ACP agent is never picked by itself: an installed agent may still need its own setup.

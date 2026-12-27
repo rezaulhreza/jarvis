@@ -68,8 +68,9 @@ class OpenAICompatProvider(Provider):
 
     async def status(self) -> Status:
         if self.spec.needs_key and not self.api_key:
-            name = self.spec.key_env[0] if self.spec.key_env else "api_key"
-            return Status(False, "No API key", f"Set {name} in your environment, or add the key in settings")
+            hint = f"Set {self.spec.key_env[0]} in your environment, or add the key in settings" if self.spec.key_env \
+                else "Add the key in settings"
+            return Status(False, "No API key", hint)
         if self.spec.kind != "local":
             return Status(True, "API key set" if self.api_key else "Ready")  # a custom server may need no key
         try:
@@ -79,6 +80,19 @@ class OpenAICompatProvider(Provider):
         if not models:
             return Status(False, "Running, no model loaded", self.spec.help)
         return Status(True, f"{len(models)} model{'s' if len(models) != 1 else ''}")
+
+    async def check_key(self) -> None:
+        """Refuse a wrong key: many servers list their models with any key.
+
+        The question goes to a model that does not exist, so it costs nothing. Only a clear 401 counts:
+        servers check the key first, and each has its own answer for an unknown model."""
+        body = {"model": "jarvis-key-check", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1}
+        try:
+            response = await self._http().post(f"{self.base_url}/chat/completions", headers=self._headers(), json=body, timeout=8.0)
+        except httpx.HTTPError:
+            return  # the list of models did load; the first real answer shows any other problem
+        if response.status_code == 401:
+            raise _http_error(self, 401, response.text, response.headers)
 
     async def list_models(self) -> list[ModelInfo]:
         try:
@@ -349,8 +363,8 @@ def _http_error(provider: Provider, status: int, body: str, headers: Any) -> Pro
     except (TypeError, ValueError):
         retry_after = None
     if status in (401, 403):
-        name = provider.spec.key_env[0] if provider.spec.key_env else "the API key"
-        return ProviderError("auth", f"{label} rejected the API key.", f"Check {name}.", status)
+        hint = f"Check {provider.spec.key_env[0]}." if provider.spec.key_env else "Copy the key again."
+        return ProviderError("auth", f"{label} rejected the API key.", hint, status)
     if status == 402 or "insufficient_quota" in lowered or "billing" in lowered or "credit" in lowered:
         return ProviderError("quota", f"{label}: {message}", "Check the plan and billing of this account.", status)
     if status == 404:

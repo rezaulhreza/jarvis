@@ -8,7 +8,7 @@ from typing import Any
 
 from ..runtime.config import Settings
 from .base import Provider
-from .catalog import BY_ID, PREFERENCE, SPECS, Spec, acp_spec, custom_spec, flag
+from .catalog import BY_ID, KNOWN, PREFERENCE, SPECS, Spec, acp_spec, custom_spec, flag
 from .names import display_name
 from .pricing import Meter
 from .types import Event, ModelInfo, ProviderError, Request, Status
@@ -81,6 +81,8 @@ class Registry:
                 continue
             if entry.get("acp"):  # an ACP agent; it wins over a base_url in the same entry
                 specs.append(acp_spec(provider_id, entry))
+            elif provider_id in KNOWN and (KNOWN[provider_id].kind == "local" or not entry.get("base_url")):
+                specs.append(KNOWN[provider_id])  # added from the list
             elif entry.get("base_url"):
                 specs.append(custom_spec(provider_id, entry))
         return specs
@@ -178,6 +180,7 @@ class Registry:
             except Exception as exc:  # a status check must never break the list
                 status = Status(False, str(exc)[:120])
             return {"id": spec.id, "label": spec.label, "kind": spec.kind, "custom": spec.id not in BY_ID,
+                    "saved": spec.id in self.settings.providers(),  # the user added or changed it
                     "needs_key": spec.needs_key, "key_env": spec.key_env[0] if spec.key_env else None,
                     "key_source": provider.key_source, "base_url": getattr(provider, "base_url", None),
                     "model": self.settings.provider(spec.id).get("model"), "lean": _lean(self.settings.provider(spec.id)),
@@ -205,6 +208,29 @@ class Registry:
         if not model:
             raise ProviderError("not_found", f"{provider.spec.label} has no model to use.", provider.spec.help)
         return provider_id, model
+
+    async def check(self, provider_id: str, api_key: str | None = None, base_url: str | None = None,
+                    label: str | None = None) -> list[ModelInfo]:
+        """The models a provider offers with this key and address, before anything is saved."""
+        if base_url:
+            # An address that is being typed gets only the key typed with it, never a saved one.
+            spec, config = custom_spec(provider_id, {"base_url": base_url, "label": label}), {"base_url": base_url, "api_key": api_key}
+        else:
+            spec = self.spec(provider_id) or KNOWN.get(provider_id)
+            if spec is None:
+                raise ProviderError("not_found", f"There is no provider called {provider_id}.")
+            config = dict(self.settings.provider(provider_id))
+            if api_key:
+                config["api_key"] = api_key
+        provider = _build(spec, config)
+        try:
+            found = await provider.list_models()
+            check_key = getattr(provider, "check_key", None)  # only the OpenAI-compatible driver needs it
+            if api_key and check_key:
+                await check_key()
+            return found
+        finally:
+            await provider.aclose()
 
     def meter(self, provider_id: str) -> Meter:
         """How a turn on this provider is billed (see pricing.py)."""

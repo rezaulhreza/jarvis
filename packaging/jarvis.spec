@@ -24,7 +24,8 @@ a = Analysis(
     [str(root / "packaging" / "desktop_main.py")],
     pathex=[str(root)],
     binaries=voice_libraries,
-    datas=[(str(root / "web" / "dist"), "jarvis/web_dist"), (str(root / "config" / "personas"), "jarvis/personas")],
+    datas=[(str(root / "web" / "dist"), "jarvis/web_dist"), (str(root / "config" / "personas"), "jarvis/personas"),
+           (str(root / "jarvis" / "llm" / "providers.json"), "jarvis/llm")],
     # miniaudio loads _cffi_backend from compiled code, so PyInstaller does not see that import.
     hiddenimports=collect_submodules("jarvis") + collect_submodules("uvicorn") + ["_cffi_backend"],
     # The Claude Agent SDK carries a 300 MB copy of Claude Code. The app uses the one the user installed.
