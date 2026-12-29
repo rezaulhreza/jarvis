@@ -157,14 +157,14 @@ class Services:
         ]
         tools.append(Tool("skill", "Load the full instructions of a skill listed in the system prompt.",
                           schema({"name": string}, ["name"]), "safe", skill_tool, hosted=True))
-        # A skill becomes an instruction in later conversations, so writing one needs the same yes as a file edit.
+        # A skill becomes an instruction in later conversations and is a file outside the working folder, so it asks first.
         tools.append(Tool("skill_manage", "Save or delete one of your own skills. `save` creates the skill or "
                           "replaces it. The body is Markdown: when to use it, then the exact steps and commands.",
                           schema({"action": {**string, "enum": ["save", "delete"]},
                                   "name": {**string, "description": "Lowercase with hyphens, for example deploy-site"},
                                   "description": {**string, "description": "One line: what it does and when to use it"},
                                   "body": string}, ["action", "name"]),
-                          "edit", skill_manage, hosted=True))
+                          "outside", skill_manage, hosted=True))
         tools.append(artifact_tool(self.artifacts, session_id))
         if self._has_knowledge():
             tools.append(Tool("search_knowledge", "Search the user's own documents in the knowledge base.",

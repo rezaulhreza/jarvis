@@ -109,6 +109,11 @@ async def test_always_allow_for_a_tool_does_not_cover_the_settings(harness, home
     assert asked == [("w1", "outside", "write_file"), ("w3", "guarded", f"write_file:{settings}")]
 
 
+def test_saving_or_deleting_a_skill_asks(services):
+    tool = next(tool for tool in services.tools("s1") if tool.name == "skill_manage")
+    assert decide("auto", tool.risk_of({"action": "save", "name": "x", "command": "ls"}, ToolContext())) == "ask"
+
+
 # --- agents that run their own tools ---------------------------------------------------
 
 
