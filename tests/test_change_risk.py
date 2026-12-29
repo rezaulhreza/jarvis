@@ -55,6 +55,17 @@ def test_a_file_that_decides_what_runs_asks_also_inside_the_working_folder(home)
         assert risk(path, work) == "guarded", path
 
 
+def test_a_git_folder_with_another_name_is_guarded(home):
+    work, bare = home / "work", home / "bare"
+    for folder in (work / ".bare", bare):
+        (folder / "objects").mkdir(parents=True)
+        (folder / "HEAD").write_text("ref: refs/heads/main\n")
+    for path in (".bare/config", ".bare/hooks/pre-commit", ".bare/worktrees/fix/config.worktree"):
+        assert risk(path, work) == "guarded", path
+    assert risk("config", bare) == "guarded" and risk("hooks/pre-commit", bare) == "guarded"
+    assert risk("config", work) == "edit" and risk("src/a.py", work) == "edit"
+
+
 def test_the_home_folder_as_working_folder_does_not_open_the_settings_in_it(home):
     for path in (".claude/settings.json", ".claude.json", ".jarvis/config/settings.yaml", ".zshrc", ".ssh/authorized_keys",
                  ".config/opencode/opencode.json", "Library/LaunchAgents/x.plist"):

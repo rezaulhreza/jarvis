@@ -163,6 +163,9 @@ def _guards(path: Path, cwd: Path) -> bool:
         return True
     if inside == ("head",):  # with a "config" next to it, git takes the folder itself for a repository
         return True
+    # A git folder can have any name: ".bare" next to worktrees, or the working folder itself.
+    if any((folder / "HEAD").exists() and (folder / "objects").exists() for folder in list(path.parents)[:len(inside or ())]):
+        return True
     home = Path.home().resolve()
     under = _below(path, home)
     if not under or not (under[0].startswith(".") or under[0] in _GUARDED_HOME):
