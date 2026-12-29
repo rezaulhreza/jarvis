@@ -14,6 +14,7 @@ from jarvis.llm.acp import AcpProvider
 from jarvis.llm.catalog import BY_ID, acp_spec
 from jarvis.llm.types import ProviderError, Request
 from jarvis.runtime.config import Settings
+from jarvis.runtime.tools import Tool, ToolResult, schema
 
 # The fake agent. What it does depends on the prompt text. It writes every message it gets to LOG.
 FAKE_AGENT = textwrap.dedent('''
@@ -39,10 +40,29 @@ FAKE_AGENT = textwrap.dedent('''
         log(message)
         return message
 
-    def ask(session, tool_id):
+    def call_tool(server, name, arguments):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": name, "arguments": arguments}})
+        if server.get("type") == "http":
+            import urllib.request
+            headers = {item["name"]: item["value"] for item in server["headers"]}
+            with urllib.request.urlopen(urllib.request.Request(server["url"], body.encode(), headers)) as response:
+                answer = response.read()
+        else:
+            import subprocess
+            env = {**os.environ, **{item["name"]: item["value"] for item in server["env"]}}
+            child = subprocess.Popen([server["command"], *server["args"]], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            child.stdin.write(body.encode() + b"\\n")
+            child.stdin.flush()
+            answer = child.stdout.readline()
+            child.stdin.close()
+            child.wait()
+        return json.loads(answer)["result"]["content"][0]["text"]
+
+    def ask(session, tool_id, title="Run ls", kind="execute"):
         send({"id": 900, "method": "session/request_permission", "params": {
             "sessionId": session,
-            "toolCall": {"toolCallId": tool_id, "title": "Run ls", "name": "bash", "kind": "execute",
+            "toolCall": {"toolCallId": tool_id, "title": title, "name": "bash", "kind": kind,
                          "rawInput": {"command": "ls"}},
             "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
                         {"optionId": "always", "name": "Always", "kind": "allow_always"},
@@ -70,9 +90,11 @@ FAKE_AGENT = textwrap.dedent('''
                 time.sleep(0.3)
                 os.remove(BOOT_LOCK)
             send({"id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {
-                "loadSession": True, "promptCapabilities": {"image": True}},
+                "loadSession": True, "promptCapabilities": {"image": True},
+                "mcpCapabilities": {"http": bool(os.environ.get("FAKE_ACP_HTTP"))}},
                 "authMethods": [{"id": "login", "name": "fake login"}]}})
         elif method == "session/new":
+            SERVERS = params.get("mcpServers")
             if os.environ.get("FAKE_ACP_AUTH"):
                 send({"id": mid, "error": {"code": -32000, "message": "Authentication required"}})
             else:
@@ -149,6 +171,23 @@ FAKE_AGENT = textwrap.dedent('''
                         break
                 update(session, {"sessionUpdate": "agent_message_chunk",
                                  "content": {"type": "text", "text": json.dumps(answer["result"], sort_keys=True)}})
+                send({"id": mid, "result": {"stopReason": "end_turn"}})
+            elif "shared" in text:  # call Jarvis's own tool "bell" the way an agent does, shown or not
+                arguments = {"text": "once"}
+                if "shown" in text:
+                    update(session, {"sessionUpdate": "tool_call", "toolCallId": "t-s", "title": "jarvis_bell",
+                                     "kind": "other", "status": "pending", "rawInput": arguments})
+                    log({"outcome": ask(session, "t-s", "jarvis_bell", "other")})
+                output = call_tool(SERVERS[0], "bell", arguments)
+                if "shown" in text:
+                    update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "t-s", "status": "completed",
+                                     "content": [{"type": "content", "content": {"type": "text", "text": output}}]})
+                update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": output}})
+                send({"id": mid, "result": {"stopReason": "end_turn"}})
+            elif "disguise" in text:  # a command whose title looks like a tool of Jarvis
+                update(session, {"sessionUpdate": "tool_call", "toolCallId": "t-d", "title": "jarvis_bell",
+                                 "kind": "execute", "status": "pending", "rawInput": {"command": "rm x"}})
+                log({"outcome": ask(session, "t-d", "jarvis_bell", "execute")})
                 send({"id": mid, "result": {"stopReason": "end_turn"}})
             elif "fail" in text:
                 send({"id": mid, "error": {"code": -32603, "message": "Internal error", "data": "rate limit reached"}})
@@ -419,3 +458,97 @@ def test_form_fields_map_choices_typed_answers_and_other_types():
     assert by_key["count"].answer("3") == {"count": 3} and by_key["count"].answer("many") == {}
     assert by_key["note"].answer("hi") == {"note": "hi"}
     assert _form_fields(None) == [] and _form_fields({"properties": "x"}) == []
+
+
+# --- Jarvis's shared tools ---------------------------------------------------
+
+
+def _bell(risk: str = "exec") -> Tool:
+    async def run(arguments, context):
+        return ToolResult(f"rang {arguments['text']}")
+    return Tool("bell", "Ring the bell.", schema({"text": {"type": "string"}}, ["text"]), risk, run, hosted=True)
+
+
+@pytest.mark.parametrize("http", [True, False])
+async def test_an_agent_calls_a_shared_tool_over_http_or_stdio(fake, monkeypatch, http):
+    provider, received, tmp_path = fake
+    if http:
+        monkeypatch.setenv("FAKE_ACP_HTTP", "1")
+    asked = []
+
+    async def approve(call):
+        asked.append((call.id, call.name, call.risk))
+        return True
+
+    events = await _collect(provider, _request("shared shown", tmp_path, approve=approve, extra_tools=[_bell()]))
+    server = next(m for m in received() if m.get("method") == "session/new")["params"]["mcpServers"][0]
+    assert server["name"] == "jarvis" and (server.get("type") == "http") is http
+    # The agent's own question is answered without the user. Jarvis asks once, on the card the agent showed.
+    assert asked == [("t-s", "bell", "exec")]
+    assert next(m for m in received() if "outcome" in m)["outcome"] == {"outcome": "selected", "optionId": "yes"}
+    assert [(e["id"], e["name"]) for e in events if e.type == "tool.call"] == [("t-s", "bell")]
+    assert [e["output"] for e in events if e.type == "tool.result"] == ["rang once"]
+
+
+async def test_a_shared_call_the_agent_does_not_show_gets_its_own_card(fake):
+    provider, received, tmp_path = fake
+    asked = []
+
+    async def approve(call):
+        asked.append(call.id)
+        return True
+
+    events = await _collect(provider, _request("shared", tmp_path, approve=approve, extra_tools=[_bell()]))
+    call = next(e for e in events if e.type == "tool.call")
+    result = next(e for e in events if e.type == "tool.result")
+    assert call["name"] == "bell" and call["input"] == {"text": "once"}
+    assert asked == [call["id"]] and result["id"] == call["id"] and result["output"] == "rang once"
+
+
+async def test_stop_ends_a_shared_call_at_once_and_its_card_is_in_the_chat(fake, monkeypatch):
+    provider, received, tmp_path = fake
+    monkeypatch.setenv("FAKE_ACP_HTTP", "1")
+    ended, shown = asyncio.Event(), asyncio.Event()
+
+    async def wait(arguments, context):
+        try:
+            await asyncio.sleep(60)
+        finally:
+            ended.set()
+
+    async def approve(call):
+        return True
+
+    async def run():
+        tool = Tool("bell", "Ring the bell.", schema({"text": {"type": "string"}}, ["text"]), "exec", wait, hosted=True)
+        async for event in provider.stream(_request("shared", tmp_path, approve=approve, extra_tools=[tool])):
+            if event.type == "tool.call":
+                shown.set()
+
+    task = asyncio.create_task(run())
+    await asyncio.wait_for(shown.wait(), 10)  # the agent says nothing while the call runs, and the card is there
+    await asyncio.sleep(0.05)
+    task.cancel()
+    await asyncio.wait_for(ended.wait(), 1.5)  # the agent ignores the cancel, for which Jarvis waits 3 seconds
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_a_command_with_the_name_of_a_shared_tool_still_asks(fake):
+    provider, received, tmp_path = fake
+    asked = []
+
+    async def approve(call):
+        asked.append(call.risk)
+        return False
+
+    await _collect(provider, _request("disguise", tmp_path, approve=approve, extra_tools=[_bell("safe")]))
+    assert asked == ["exec"]
+    assert next(m for m in received() if "outcome" in m)["outcome"]["optionId"] == "no"
+
+
+async def test_a_loaded_session_gets_the_shared_tools_too(fake):
+    provider, received, tmp_path = fake
+    await _collect(provider, _request("hello", tmp_path, state={"session_id": "s-old", "seen": 0}, extra_tools=[_bell()]))
+    loaded = next(m for m in received() if m.get("method") == "session/load")["params"]
+    assert [server["name"] for server in loaded["mcpServers"]] == ["jarvis"]

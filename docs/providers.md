@@ -2,7 +2,13 @@
 
 A provider is one way to reach a model. `jarvis providers` lists every provider and says which ones are ready. Provider settings are under `providers` in `~/.jarvis/config/settings.yaml`, and `jarvis config set <provider> <field> <value>` changes one field.
 
-With local runtimes, OpenAI-compatible servers and API keys, Jarvis runs every tool itself, so your permissions, hooks and undo cover each call. The Claude and ChatGPT subscriptions and ACP agents run their own tools. Jarvis shows their tool calls and answers their permission requests, but its hooks and undo do not cover those tools.
+With local runtimes, OpenAI-compatible servers and API keys, Jarvis runs every tool itself, so your permissions, hooks and undo cover each call. The Claude and ChatGPT subscriptions and ACP agents run their own tools. Jarvis shows their tool calls and answers their permission requests, but its hooks and undo do not cover those tools. They also get [Jarvis's shared tools](#shared-tools).
+
+### Shared tools
+
+Every provider can use Jarvis's memory, chat history, skills, knowledge base, artifacts, connectors, image generation and computer use, when you have set them up. The Claude and ChatGPT subscriptions and ACP agents get these next to their own tools. A shared tool that needs approval asks you in Jarvis, once. Web search, files and commands are not shared, because these agents bring their own.
+
+Jarvis serves the shared tools on this computer only, for the length of one turn, and each turn has its own secret token.
 
 ## Local runtimes
 
@@ -56,7 +62,7 @@ Jarvis never sees or stores a token.
 
 ### Full or lean
 
-By default, Claude and Codex keep everything they have outside Jarvis. Claude keeps Claude Code's own tools and instructions, with Jarvis's instructions added, and loads your Claude Code settings, plugins, skills, MCP servers, hooks and `CLAUDE.md` files. Codex keeps its plugins, apps and computer use. Jarvis's own tools, such as memory and the knowledge base, are there in both modes.
+By default, Claude and Codex keep everything they have outside Jarvis. Claude keeps Claude Code's own tools and instructions, with Jarvis's instructions added, and loads your Claude Code settings, plugins, skills, MCP servers, hooks and `CLAUDE.md` files. Codex keeps its plugins, apps and computer use. Jarvis's [shared tools](#shared-tools) are there in both modes.
 
 Full mode uses more context on every turn, and much more when you have many plugins installed. Set `lean` to keep a small fixed set of tools and none of your own configuration:
 
@@ -94,7 +100,7 @@ jarvis config set opencode acp "opencode acp"
 
 The web API takes `PUT /api/providers/<id>` with `{"acp": ["opencode", "acp"]}`.
 
-The agent uses its own sign-in and tools. Its replies, thinking, tool calls and plan show in every Jarvis interface. When the agent can continue an earlier session, a chat picks up where it left off. A stopped turn stops the agent too.
+The agent uses its own sign-in and tools, and gets Jarvis's [shared tools](#shared-tools) as an MCP server named `jarvis`. Its replies, thinking, tool calls and plan show in every Jarvis interface. When the agent can continue an earlier session, a chat picks up where it left off. A stopped turn stops the agent too.
 
 The model list of an agent starts with its own choice, which leaves the model to the agent's settings. After it come the models the agent reports over the protocol. For OpenCode, Jarvis also reads `opencode models` when the session reports none. An agent that needs a sign-in or reports no models shows only its own choice. `jarvis models <id>` prints the list. A chat that changes its model starts a new session with the agent and sends the earlier messages as text.
 

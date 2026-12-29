@@ -21,6 +21,7 @@ from .base import Provider
 from .catalog import flag
 from .convert import images, one_line, picture, transcript, user_text
 from .names import model_name
+from .tool_host import MCP_SERVER, content_of
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 _TOOLS = ["Read", "Glob", "Grep", "Bash", "Edit", "Write", "WebSearch", "WebFetch", "Agent"]
@@ -37,7 +38,6 @@ _ALIASES = ("opus", "fable", "sonnet", "haiku")  # Claude Code takes these for t
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 # A key in the environment would make Claude Code bill the API instead of the subscription.
 _SCRUB = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
-MCP_SERVER = "jarvis"
 
 
 # Where Claude Code finds Git Bash on Windows: the user's setting, not a leak from an outer session.
@@ -530,9 +530,7 @@ def _host_tools(tools: list[Any], cwd: str) -> Any:
         @sdk_tool(item.name, item.description, item.parameters)
         async def handler(arguments: dict[str, Any]) -> dict[str, Any]:
             result = await item.run(arguments or {}, ToolContext(cwd=cwd))
-            content = [{"type": "text", "text": result.output}]
-            content += [{"type": "image", "data": p["data"], "mimeType": p["media_type"]} for p in result.images]
-            return {"content": content, "is_error": result.is_error}
+            return {"content": content_of(result), "is_error": result.is_error}
         return handler
 
     return create_sdk_mcp_server(MCP_SERVER, "1.0.0", [wrap(item) for item in tools])

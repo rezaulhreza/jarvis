@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- ChatGPT and ACP agents such as OpenCode can use Jarvis's memory, chat history, skills, knowledge base, artifacts, connectors and computer use. Before, only Claude and the models that Jarvis runs itself could.
+
 ## 1.3.0
 
 ### New
