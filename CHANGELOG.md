@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New
+
+- Jarvis can search the web with Tavily. Add your API key in Settings, or set `TAVILY_API_KEY`. When Tavily does not answer, Jarvis uses another search and says why.
+
 ### Fixed
 
 - A connector's tool that can change something always asks first in auto mode. Before, a call with an extra `command` argument, such as `ls`, ran without a question. Shell commands work as before.

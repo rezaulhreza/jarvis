@@ -173,7 +173,7 @@ export interface AppState {
     }
     media: { image?: string | null }
     knowledge: { embeddings?: string | null }
-    web: { searxng_url?: string | null; firecrawl_url?: string | null; firecrawl_api_key?: boolean }
+    web: { searxng_url?: string | null; tavily_api_key?: boolean; firecrawl_url?: string | null; firecrawl_api_key?: boolean }
     computer?: { enabled?: boolean } // only when the server offers computer use
   }
 }

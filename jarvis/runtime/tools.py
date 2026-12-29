@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,9 @@ from urllib.parse import urlparse
 import httpx
 
 MAX_OUTPUT = 40_000
+_TAVILY_URL = "https://api.tavily.com/search"
+_TAVILY_ERRORS = {401: "Tavily refused the API key.", 429: "Tavily is getting too many requests.",
+                  432: "The Tavily key or plan reached its limit.", 433: "The Tavily pay-as-you-go limit is reached."}
 
 
 @dataclass(slots=True)
@@ -397,6 +400,7 @@ class WebConfig:
     searxng_url: str = ""
     firecrawl_url: str = ""
     firecrawl_key: str = ""
+    tavily_key: str = ""
 
     @classmethod
     def load(cls, section: dict[str, Any] | None = None) -> WebConfig:
@@ -407,6 +411,7 @@ class WebConfig:
             searxng_url=(os.environ.get("SEARXNG_URL") or str(section.get("searxng_url") or "")).rstrip("/"),
             firecrawl_url=(url or ("https://api.firecrawl.dev" if key else "")).rstrip("/"),
             firecrawl_key=key,
+            tavily_key=os.environ.get("TAVILY_API_KEY") or str(section.get("tavily_api_key") or ""),
         )
 
     def firecrawl_headers(self) -> dict[str, str]:
@@ -485,6 +490,23 @@ async def _search_searxng(query: str, count: int, web: WebConfig) -> ToolResult:
     return ToolResult(_format_results(found) if found else "No results.", meta={"via": "searxng"})
 
 
+async def _search_tavily(query: str, count: int, web: WebConfig) -> ToolResult:
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            # "basic" costs one credit for each search.
+            response = await client.post(_TAVILY_URL, headers={"Authorization": f"Bearer {web.tavily_key}"},
+                                         json={"query": query, "max_results": count, "search_depth": "basic"})
+        if response.status_code >= 400:
+            return ToolResult(_TAVILY_ERRORS.get(response.status_code, f"Tavily answered {response.status_code}."), True)
+        rows = response.json().get("results") or []
+        found = [(str(r.get("title", "")), str(r.get("url", "")), str(r.get("content", ""))) for r in rows]
+    except httpx.HTTPError:
+        return ToolResult("Tavily could not be reached.", True)
+    except (ValueError, AttributeError):
+        return ToolResult("Tavily sent an answer that Jarvis cannot read.", True)
+    return ToolResult(_format_results(found) if found else "No results.", meta={"via": "tavily"})
+
+
 async def _search_firecrawl(query: str, count: int, web: WebConfig) -> ToolResult | None:
     try:
         async with httpx.AsyncClient(timeout=30) as client:
@@ -506,6 +528,14 @@ async def _web_search(arguments: dict[str, Any], context: ToolContext, web: WebC
     count = min(max(int(arguments.get("max_results") or 6), 1), 10)
     if web.searxng_url:
         return await _search_searxng(query, count, web)
+    if web.tavily_key:
+        result = await _search_tavily(query, count, web)
+        if not result.is_error:
+            return result
+        # Another search still answers, but the user must see that the key does not work.
+        other = await _web_search(arguments, context, replace(web, tavily_key=""))
+        other.output = f"{result.output} Jarvis used another search instead.\n\n{other.output}"
+        return other
     if web.firecrawl_url:
         result = await _search_firecrawl(query, count, web)
         if result is not None:

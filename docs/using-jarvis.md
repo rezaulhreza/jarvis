@@ -4,7 +4,7 @@
 
 Jarvis is one agent for many kinds of work. Give it a question to research, documents to search, files to put in order or code to write, and it uses the tools that the job needs.
 
-Jarvis searches the web and reads pages. It uses your own SearXNG or Firecrawl when you set one, and a built-in search otherwise.
+Jarvis searches the web and reads pages. For a search it uses the first of these that you have set: your own SearXNG, a [Tavily](https://tavily.com) API key, or Firecrawl. With none of them it uses a built-in search. Add them in Settings, or set `SEARXNG_URL`, `TAVILY_API_KEY`, or `FIRECRAWL_URL` and `FIRECRAWL_API_KEY`. When Tavily does not answer, for example because the key is wrong or its limit is reached, Jarvis uses another search and says so. Claude, ChatGPT and ACP agents search with their own tools.
 
 It searches your own documents when you add them to the knowledge base. See [skills, knowledge and connectors](skills-and-connectors.md).
 
