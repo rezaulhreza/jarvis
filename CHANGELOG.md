@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.0
+
+### New
+
+- Jarvis can search the web with Tavily. Add your API key in Settings, or set `TAVILY_API_KEY`. When Tavily does not answer, Jarvis uses another search and says why.
+
+### Fixed
+
+- A connector's tool that can change something always asks first in auto mode. Before, a call with an extra `command` argument, such as `ls`, ran without a question. Shell commands work as before.
+- A question or an approval closes when the AI no longer waits for the answer.
+- The built-in web search tries again when the search engines send nothing. Before, many searches failed with "No results found".
+- ChatGPT and ACP agents such as OpenCode can use Jarvis's memory, chat history, skills, knowledge base, artifacts, connectors and computer use. Before, only Claude and the models that Jarvis runs itself could.
+
 ## 1.3.0
 
 ### New

@@ -48,8 +48,8 @@ _PRIVATE_READS = ("/api/fs/", "/api/projects", "/api/info")
 _IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 _MAX_UPLOAD = 25 * 1024 * 1024
 _SECTIONS = {"voice": ("stt", "tts", "voice", "wake_word"), "media": ("image",), "knowledge": ("embeddings",),
-             "web": ("searxng_url", "firecrawl_url", "firecrawl_api_key")}
-_SECRET_FIELDS = {"firecrawl_api_key"}
+             "web": ("searxng_url", "tavily_api_key", "firecrawl_url", "firecrawl_api_key")}
+_SECRET_FIELDS = {"tavily_api_key", "firecrawl_api_key"}
 _ROUTE_FIELDS = {"stt", "tts", "image", "embeddings"}  # section fields that name a provider/model route
 
 

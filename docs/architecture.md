@@ -44,13 +44,15 @@ A new kind of output is a new event, never a special case in one UI. The stream 
 
 ## Permissions
 
-`decide()` in `jarvis/runtime/agent.py` is the only place that decides whether a tool call asks first. It looks at the permission mode, the tool's risk (`safe`, `edit` or `exec`) and, for a shell command, whether the command only reads. Every provider's permission requests come to the same function.
+`decide()` in `jarvis/runtime/agent.py` is the only place that decides whether a tool call asks first. It looks at the permission mode, the tool's risk (`safe`, `edit`, `exec`, or `connector` for a tool of an MCP server) and, for `exec`, whether the shell command only reads. A connector's tool that can change something always asks in auto mode, whatever its arguments say. Every provider's permission requests come to the same function.
 
 ## Tools
 
 A tool is a `Tool` with a JSON schema, a risk and an async `run` that returns a `ToolResult`. `core_tools()` in `jarvis/runtime/tools.py` collects the tools that Jarvis runs itself: the shell and background jobs, web search and fetch, and the file tools. The tools that read and change files are in `jarvis/runtime/file_tools.py`, and the tools that find files are in `jarvis/runtime/search_tools.py`. [Files and commands](tools.md) explains the rules they follow.
 
-Tools that need settings or memory, such as memory, skills and the knowledge base, are built in `jarvis/runtime/services.py`. Tools that need the running turn (`delegate`, `todo` and `ask_user`) are built in `jarvis/runtime/agent.py`. The agent passes the tools marked `hosted` to providers that run their own tools, and the Claude subscription offers them to Claude, so Claude can reach Jarvis's memory and knowledge base.
+Tools that need settings or memory, such as memory, skills and the knowledge base, are built in `jarvis/runtime/services.py`. Tools that need the running turn (`delegate`, `todo` and `ask_user`) are built in `jarvis/runtime/agent.py`. The agent passes the tools marked `hosted` to providers that run their own tools, so those agents can reach Jarvis's memory, knowledge base and connectors.
+
+Claude gets the hosted tools inside the process, through the Claude Agent SDK. Codex and ACP agents are separate programs, so `jarvis/llm/tool_host.py` serves the tools to them as an MCP server for one turn. It listens on 127.0.0.1, wants the turn's own token and refuses requests from web pages. Codex connects over HTTP. An ACP agent that knows only stdio servers starts `jarvis/llm/tool_bridge.py`, which passes the messages on. The host sends each call through `decide()`, so the agents are told not to ask a second time. It sends progress while a call runs to an agent that asks for it. An agent with its own time limit can still give up on a call, and the host then cancels the call, so a late yes does not run it. A call that the agent does not show itself gets its own card in the chat.
 
 `jarvis/runtime/code_tool.py` is code as a tool. The model writes one Python script, and the script calls Jarvis's tools through a local socket, so many small steps become one.
 
@@ -60,7 +62,7 @@ A `ToolResult` can carry `images`, as base64 data with a media type. Screenshots
 
 ## Connectors
 
-`jarvis/runtime/connectors.py` starts the MCP servers set under `connectors` in the settings file, over stdio or HTTP, and turns each of their tools into a `Tool`. A tool that the server marks as read-only gets the risk `safe`, and every other tool gets `exec`. The Browser Pilot connector for `jarvis browser-use` is set up here too.
+`jarvis/runtime/connectors.py` starts the MCP servers set under `connectors` in the settings file, over stdio or HTTP, and turns each of their tools into a `Tool`. A tool that the server marks as read-only gets the risk `safe`, and every other tool gets `connector`. The Browser Pilot connector for `jarvis browser-use` is set up here too.
 
 ## Computer use
 

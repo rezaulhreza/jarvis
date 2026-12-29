@@ -100,7 +100,7 @@ async def test_claude_permission_callback_asks_jarvis_with_the_risk(monkeypatch)
                 pass
         assert isinstance(seen["allowed"], sdk.PermissionResultDeny)
         assert seen["options"].setting_sources == ([] if lean else ["user", "project", "local"])
-    assert [call.risk for call in asked] == ["exec", "exec"]
+    assert [call.risk for call in asked] == ["connector", "connector"]
 
 
 def claude_code_spec():

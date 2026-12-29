@@ -149,35 +149,44 @@ function VoicePicker({ voices, current }: { voices: string[]; current: string })
   )
 }
 
-function Web() {
-  const web = useStore((state) => state.app?.sections.web)
+/** An API key of a web service. The server never sends a saved key back, only that there is one. */
+function WebKey({ label, field, saved, help }: { label: string; field: string; saved?: boolean; help: string }) {
   const [key, setKey] = useState('')
-  if (!web) return null
-  const save = (field: string) => async (value: string) => { await api.setSection('web', { [field]: value || null }); await actions.refresh() }
-  async function saveKey(value: string | null) {
+  async function save(value: string | null) {
     try {
-      await save('firecrawl_api_key')(value ?? '')
+      await api.setSection('web', { [field]: value })
+      await actions.refresh()
       setKey('')
       toast(value ? 'Key saved.' : 'Key removed.')
     } catch (error) { fail(error) }
   }
   return (
-    <Section title="Web tools" intro="Web search works without setup. Add your own services to keep searches private.">
+    <Field label={label} help={saved ? 'A key is saved.' : help}>
+      <span className="flex gap-2">
+        <input className="field mono !text-[13px]" type="password" autoComplete="off" value={key} placeholder={saved ? 'Paste a new key' : 'Paste the API key'}
+          onChange={(event) => setKey(event.target.value)}
+          onKeyDown={(event) => { if (event.key === 'Enter' && key.trim()) { event.preventDefault(); void save(key.trim()) } }} />
+        <button type="button" className="btn shrink-0" disabled={!key.trim()} onClick={() => void save(key.trim())}>Save</button>
+        {saved && <button type="button" className="btn shrink-0" onClick={() => void save(null)}>Clear</button>}
+      </span>
+    </Field>
+  )
+}
+
+function Web() {
+  const web = useStore((state) => state.app?.sections.web)
+  if (!web) return null
+  const save = (field: string) => async (value: string) => { await api.setSection('web', { [field]: value || null }); await actions.refresh() }
+  return (
+    <Section title="Web tools" intro="Web search works without setup. Add a service of your own for better or more private searches.">
       <Field label="SearXNG address" help="Your own search service. Its settings must allow the JSON format.">
         <SavedInput value={web.searxng_url ?? ''} placeholder="http://localhost:8888" onSave={save('searxng_url')} />
       </Field>
+      <WebKey label="Tavily API key" field="tavily_api_key" saved={web.tavily_api_key} help="Searches with Tavily when no SearXNG address is set." />
       <Field label="Firecrawl address" help="Reads web pages. Leave it empty to use the Firecrawl cloud with a key.">
         <SavedInput value={web.firecrawl_url ?? ''} placeholder="http://localhost:3002" onSave={save('firecrawl_url')} />
       </Field>
-      <Field label="Firecrawl API key" help={web.firecrawl_api_key ? 'A key is saved.' : 'Only needed for the Firecrawl cloud.'}>
-        <span className="flex gap-2">
-          <input className="field mono !text-[13px]" type="password" autoComplete="off" value={key} placeholder={web.firecrawl_api_key ? 'Paste a new key' : 'Paste the API key'}
-            onChange={(event) => setKey(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter' && key.trim()) { event.preventDefault(); void saveKey(key.trim()) } }} />
-          <button type="button" className="btn shrink-0" disabled={!key.trim()} onClick={() => void saveKey(key.trim())}>Save</button>
-          {web.firecrawl_api_key && <button type="button" className="btn shrink-0" onClick={() => void saveKey(null)}>Clear</button>}
-        </span>
-      </Field>
+      <WebKey label="Firecrawl API key" field="firecrawl_api_key" saved={web.firecrawl_api_key} help="Only needed for the Firecrawl cloud." />
     </Section>
   )
 }

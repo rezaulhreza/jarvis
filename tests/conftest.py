@@ -62,7 +62,7 @@ def no_voice_download(monkeypatch):
 @pytest.fixture
 def services(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path / "data"))
-    for name in ("SEARXNG_URL", "FIRECRAWL_API_KEY", "FIRECRAWL_URL"):
+    for name in ("SEARXNG_URL", "TAVILY_API_KEY", "FIRECRAWL_API_KEY", "FIRECRAWL_URL"):
         monkeypatch.delenv(name, raising=False)
     from jarvis.runtime.config import ensure_dirs
     instance = Services(ensure_dirs())

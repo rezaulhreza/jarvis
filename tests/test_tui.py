@@ -1,3 +1,5 @@
+import asyncio
+
 from jarvis.llm import types as ev
 from jarvis.tui.app import ErrorCard, JarvisApp, Note, ToolCard, UserMessage, partial_summary, summarise
 
@@ -133,6 +135,24 @@ async def test_question_card_returns_the_picked_option(services, tmp_path):
         await settle(pilot)
         result = [b for b in services.store.messages(app.session_id)[-1]["content"] if b["type"] == "tool_result"][0]
         assert result["output"] == "The user answered: 8080"
+
+
+async def test_a_question_closes_when_the_agent_stops_waiting(services, tmp_path):
+    open_screens = []
+
+    async def give_up(request):
+        waiting = asyncio.create_task(request.ask("Which port?", ["3000"], False))
+        await asyncio.sleep(0.3)
+        open_screens.append(len(app.screen_stack))
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        return ev.notice("gave up")
+
+    app = app_with(services, tmp_path, [[give_up, *say("Sorry.")]])
+    async with app.run_test(size=(100, 30)) as pilot:
+        await type_and_send(pilot, "start it")
+        await settle(pilot)
+        assert open_screens == [2] and len(app.screen_stack) == 1
 
 
 async def test_goal_message_shows_as_a_note_live_and_when_reopened(services, tmp_path):

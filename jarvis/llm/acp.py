@@ -3,6 +3,7 @@
 The agent runs as a child process and talks JSON-RPC 2.0, one message per line on stdin and
 stdout. It holds its own sign-in and model settings and runs its own tools. Jarvis shows those
 tools as provider tool calls, and the agent's permission requests come to ``request.approve``.
+Jarvis's shared tools reach the agent through ``tool_host.py``.
 
 Specification: https://agentclientprotocol.com/protocol/overview
 """
@@ -20,11 +21,12 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
-from ..runtime.tools import find_program, own_group, stop_process
+from ..runtime.tools import child_env, find_program, own_group, stop_process
 from . import types as ev
 from .base import Provider
 from .convert import images, picture, transcript, user_text
 from .names import model_name
+from .tool_host import MCP_SERVER, ToolHost, no_proxy
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 PROTOCOL_VERSION = 1
@@ -34,7 +36,7 @@ _AUTH_REQUIRED = -32000
 _METHOD_NOT_FOUND = -32601
 # ToolKind -> Jarvis risk. Edits run in auto mode; a delete, a command, "other" or no kind asks first.
 _RISK = {"read": "safe", "search": "safe", "think": "safe", "fetch": "safe",
-         "edit": "edit", "move": "edit", "delete": "exec", "execute": "exec"}
+         "edit": "edit", "move": "edit", "delete": "exec", "execute": "exec", "other": "connector"}
 _STOP = {"end_turn": "end", "max_tokens": "max_tokens", "refusal": "refusal"}
 _PLAN_MARKS = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}
 _LIST_SECONDS = 20
@@ -77,7 +79,7 @@ class _Agent:
             self._process = await asyncio.create_subprocess_exec(
                 executable, *self._command[1:], cwd=self._cwd or None, limit=_READ_LIMIT,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                **own_group())
+                env=child_env(no_proxy()), **own_group())
         except (OSError, NotImplementedError) as exc:
             raise ProviderError("not_installed", f"The agent could not start: {exc}",
                                 f"Check that `{self._command[0]}` is installed, or change the acp command in settings.") from exc
@@ -336,12 +338,17 @@ class _Turn:
         self.usage: dict[str, Any] | None = None
         self.models = _Models([])
         self.reported = ""  # the model id sent to Jarvis last
+        self.host = ToolHost(request.extra_tools, request.cwd, request.approve) if request.extra_tools and not request.plain else None
 
     async def run(self) -> AsyncIterator[Event]:
         request = self.request
         cwd = os.path.abspath(request.cwd or os.getcwd())
         init = await self.agent.open()
         capabilities = init.get("agentCapabilities") or {}
+        servers = []
+        if self.host:
+            await self.host.start()
+            servers = [self.host.acp_server(bool((capabilities.get("mcpCapabilities") or {}).get("http")))]
         previous = request.state.get("session_id")
         seen = int(request.state.get("seen", 0)) if previous else 0
         picked = "" if request.model == "default" else request.model
@@ -351,7 +358,7 @@ class _Turn:
             try:
                 # The agent replays the chat as updates before it answers. Jarvis has it already.
                 loaded = await self.agent.call(
-                    "session/load", {"sessionId": previous, "cwd": cwd, "mcpServers": []}, self._ignore)
+                    "session/load", {"sessionId": previous, "cwd": cwd, "mcpServers": servers}, self._ignore)
                 self.session_id = previous
                 self.models = _models_of(loaded)
             except ProviderError as exc:
@@ -364,7 +371,7 @@ class _Turn:
         created = self.session_id is None
         if created:
             try:
-                result = await self.agent.call("session/new", {"cwd": cwd, "mcpServers": []}, self._ignore)
+                result = await self.agent.call("session/new", {"cwd": cwd, "mcpServers": servers}, self._ignore)
             except ProviderError as exc:
                 if exc.kind == "signed_out":
                     _auth_hint(exc, init)
@@ -387,7 +394,10 @@ class _Turn:
         prompt = _prompt(request, seen, bool((capabilities.get("promptCapabilities") or {}).get("image")))
         self.prompt_id = await self.agent.request("session/prompt", {"sessionId": self.session_id, "prompt": prompt})
         while True:
-            message = await self.agent.read()
+            message = await (self.host.next(self.agent.read) if self.host else self.agent.read())
+            if isinstance(message, Event):
+                yield message
+                continue
             if "method" not in message:
                 if message.get("id") != self.prompt_id:
                     continue
@@ -514,6 +524,8 @@ class _Turn:
         status = update.get("status")
         if status in ("completed", "failed"):
             tool["done"] = True
+            if tool["own"] and self.host:
+                self.host.forget(tool_id)
             output = tool["text"]
             if not output and update.get("rawOutput") is not None:
                 output = _short_json(update["rawOutput"])
@@ -528,15 +540,24 @@ class _Turn:
         # The tool's own name when the agent sends one (stable, so "always allow" can match it), else its title.
         title = str(update.get("title") or "")
         name = str(update.get("name") or title or update.get("kind") or "tool")[:120]
+        own = self._own_tool(name, update.get("kind"))
         raw = update.get("rawInput")
         arguments = raw if isinstance(raw, dict) else ({} if raw is None else {"input": raw})
         locations = [item.get("path") for item in update.get("locations") or [] if isinstance(item, dict) and item.get("path")]
         if locations and "path" not in arguments:
             arguments = {**arguments, "paths": locations}
-        self.tools[tool_id] = {"name": name, "kind": update.get("kind") or "other", "text": "", "done": False, "images": []}
+        if own and self.host:
+            name = own
+            self.host.announce(own, arguments, tool_id)
+        self.tools[tool_id] = {"name": name, "kind": update.get("kind") or "other", "text": "", "done": False, "images": [],
+                               "own": bool(own)}
         return [ev.tool_start(tool_id, name, "provider"),
                 ev.tool_call(tool_id, name, arguments, origin="provider", kind=update.get("kind") or "other",
                              title=title)]
+
+    def _own_tool(self, name: str, kind: Any) -> str | None:
+        """The shared Jarvis tool a call is for. A command or a file change never is one, whatever its title says."""
+        return self.host.own_name(name) if self.host and _RISK.get(str(kind)) not in ("exec", "edit") else None
 
     def _close_tools(self) -> list[Event]:
         events = []
@@ -565,6 +586,10 @@ class _Turn:
         call = params.get("toolCall") or {}
         tool = self.tools[tool_id]
         kind = call.get("kind") or tool["kind"]
+        if tool["own"] and self._own_tool(f"{MCP_SERVER}_{tool['name']}", kind):  # the host asks when the call arrives
+            choice = _option(options, True)
+            if choice is not None:
+                return {"id": message["id"], "result": {"outcome": {"outcome": "selected", "optionId": choice}}}
         raw = call.get("rawInput")
         arguments = raw if isinstance(raw, dict) else {}
         approval = Approval(tool_id, tool["name"], arguments, _RISK.get(str(kind), "exec"), str(call.get("title") or ""))
@@ -603,6 +628,8 @@ class _Turn:
     async def finish(self) -> None:
         """A stopped turn cancels the prompt. Then the process ends."""
         try:
+            if self.host:  # first: after Stop, no shared tool may work on while the agent ends
+                await self.host.close()
             if not self.done and self.session_id and self.prompt_id is not None:
                 if self.pending_permission is not None:
                     await asyncio.wait_for(self.agent.send(

@@ -2,7 +2,8 @@
 
 Jarvis talks to ``codex app-server`` (JSON-RPC lines on stdin and stdout). Codex
 holds the ChatGPT sign-in and runs its own tools in its sandbox; commands and
-file changes that need permission come back through ``request.approve``.
+file changes that need permission come back through ``request.approve``. Jarvis's
+shared tools reach it through ``tool_host.py``.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from .base import Provider
 from .catalog import flag
 from .convert import images, one_line, picture_from_file, transcript, user_text
 from .convert import picture as as_picture
+from .tool_host import MCP_SERVER, ToolHost, no_proxy
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 _VERSION = "1.0.0"
@@ -80,7 +82,7 @@ class _AppServer:
         try:
             self._process = await asyncio.create_subprocess_exec(
                 self._executable, *arguments, cwd=self._cwd, limit=_READ_LIMIT, stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=child_env(), **options)
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=child_env(no_proxy()), **options)
         except (OSError, NotImplementedError) as exc:
             raise ProviderError("not_installed", f"Codex could not start: {exc}", "Install Codex: npm i -g @openai/codex") from exc
 
@@ -202,6 +204,7 @@ class CodexProvider(Provider):
 
     async def stream(self, request: Request) -> AsyncIterator[Event]:
         server = await self._server(request.cwd or None, request.plain or flag(self.config.get("lean")))
+        host = ToolHost(request.extra_tools, request.cwd, request.approve) if request.extra_tools and not request.plain else None
         thread_id: str | None = None
         turn_id: str | None = None
         done = False
@@ -215,6 +218,9 @@ class CodexProvider(Provider):
                 sandbox, policy = "read-only", "never"
             common = {"model": request.model, "cwd": request.cwd or None, "sandbox": sandbox,
                       "approvalPolicy": policy, "developerInstructions": request.system or None}
+            if host:
+                await host.start()
+                common["config"] = tool_config(host)
             previous = request.state.get("thread_id")
             seen = int(request.state.get("seen", 0)) if previous else 0
             if previous:
@@ -238,7 +244,10 @@ class CodexProvider(Provider):
             failure: dict[str, Any] | None = None
             subagents = _SubAgents()
             while True:
-                message = await server.read()
+                message = await (host.next(server.read) if host else server.read())
+                if isinstance(message, Event):
+                    yield message
+                    continue
                 method = message.get("method")
                 if method is None:
                     if message.get("id") == start_id and "error" in message:
@@ -248,6 +257,13 @@ class CodexProvider(Provider):
                 if "id" in message:
                     await server.send({"id": message["id"], **(await _answer(method, payload, request))})
                     continue
+                if host and method in ("item/started", "item/completed"):  # also a sub-agent's: its approval needs the same id
+                    item = payload.get("item") or {}
+                    if item.get("type") == "mcpToolCall" and item.get("server") == MCP_SERVER:
+                        if method == "item/started":
+                            host.announce(str(item.get("tool")), item.get("arguments") or {}, item["id"])
+                        else:
+                            host.forget(item["id"])
                 other = payload.get("threadId")
                 if other and other != thread_id:  # a sub-agent's thread: never part of the answer
                     for event in subagents.heard(other, method, payload):
@@ -298,13 +314,31 @@ class CodexProvider(Provider):
                     yield ev.stop("end")
                     return
         finally:
-            if not done and thread_id and turn_id:
-                try:
-                    await asyncio.shield(asyncio.wait_for(
-                        server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}), 2))
-                except (Exception, asyncio.CancelledError):  # best effort: the process may be gone
-                    pass
-            await asyncio.shield(server.close())
+            running = {"threadId": thread_id, "turnId": turn_id} if not done and thread_id and turn_id else None
+            await asyncio.shield(_close(server, host, running))
+
+
+async def _close(server: _AppServer, host: ToolHost | None, running: dict[str, Any] | None) -> None:
+    """End the turn. The host goes first: after Stop, no shared tool may work on while Codex ends."""
+    try:
+        if host:
+            await host.close()
+        if running:
+            await asyncio.wait_for(server.request("turn/interrupt", running), 2)
+    except Exception:  # best effort: the process may be gone
+        pass
+    finally:
+        await server.close()
+
+
+def tool_config(host: ToolHost) -> dict[str, Any]:
+    """Jarvis's shared tools as one more MCP server of the thread, next to the user's own servers.
+
+    The host asks Jarvis about a call that needs approval, so Codex does not. A question to the user
+    can take a while, so a call may run for a day.
+    """
+    return {f"mcp_servers.{MCP_SERVER}": {"url": host.url, "http_headers": host.headers,
+                                          "default_tools_approval_mode": "approve", "tool_timeout_sec": 86_400}}
 
 
 _ENDED = ("completed", "errored", "interrupted", "shutdown", "notFound")  # a sub-agent that will say no more
@@ -456,8 +490,12 @@ def _item_completed(item: dict[str, Any]) -> list[Event]:
                     for found in [as_picture(part.get("mimeType"), part.get("data"))] if found]
         if pictures:  # the pictures travel as images, not as base64 inside the text
             result = {**result, "content": [p for p in result.get("content") or [] if not (isinstance(p, dict) and p.get("type") == "image")]}
-        text = json.dumps(error or result or {}, ensure_ascii=False)[:8000]
-        return [ev.tool_result(item_id, text, bool(error), origin="provider", images=pictures)]
+        failed = bool(error or result.get("isError"))
+        if item.get("server") == MCP_SERVER and not error:  # Jarvis's own tool: the text it gave, as with any provider
+            text = "\n".join(str(p.get("text") or "") for p in result.get("content") or [] if isinstance(p, dict))
+        else:
+            text = json.dumps(error or result or {}, ensure_ascii=False)[:8000]
+        return [ev.tool_result(item_id, text, failed, origin="provider", images=pictures)]
     if kind == "webSearch":
         return [ev.tool_result(item_id, "", False, origin="provider")]
     if kind == "imageGeneration":
@@ -486,7 +524,9 @@ def _describe(item: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
                                            for c in item.get("changes") or []]}
     if kind == "mcpToolCall":
         arguments = item.get("arguments")
-        return f"{item.get('server', 'mcp')}.{item.get('tool', 'tool')}", arguments if isinstance(arguments, dict) else {}
+        tool = str(item.get("tool", "tool"))
+        name = tool if item.get("server") == MCP_SERVER else f"{item.get('server', 'mcp')}.{tool}"
+        return name, arguments if isinstance(arguments, dict) else {}
     if kind == "webSearch":
         return "web_search", {"query": item.get("query", "")}
     if kind == "imageGeneration":

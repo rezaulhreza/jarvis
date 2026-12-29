@@ -127,9 +127,10 @@ class Connectors:
         annotations = getattr(item, "annotations", None)
         read_only = bool(getattr(annotations, "readOnlyHint", False) or getattr(annotations, "read_only_hint", False))
         name = re.sub(r"[^a-zA-Z0-9_-]", "_", f"{server}__{item.name}")[:64]
-        # A tool that is not marked read-only can do anything, so it needs a yes like a shell command.
+        # A tool that is not marked read-only can do anything, so it needs a yes. Not "exec": a `command`
+        # argument means nothing here, so it must not make the call look like a harmless shell command.
         return Tool(name, f"[{server}] {item.description or item.name}", parameters,
-                    "safe" if read_only else "exec", run, hosted=True)
+                    "safe" if read_only else "connector", run, hosted=True)
 
     def status(self) -> list[dict[str, Any]]:
         return [{"name": name, "ready": name in self._sessions, "tools": len(self._listed.get(name, [])),

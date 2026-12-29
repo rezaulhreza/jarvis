@@ -55,6 +55,7 @@ knowledge:
 
 web:
   searxng_url: null             # your SearXNG instance; needs the json format enabled
+  tavily_api_key: null          # or set TAVILY_API_KEY; used for searches when there is no SearXNG
   firecrawl_url: null           # your Firecrawl instance
   firecrawl_api_key: null       # or set FIRECRAWL_API_KEY for the hosted service
 

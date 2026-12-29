@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from jarvis.desktop import launch
+from jarvis.llm import tool_bridge
 from jarvis.runtime.tools import child_env
 
 TITLE = "Jarvis"
@@ -46,6 +47,9 @@ def show_error(message: str) -> None:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--tool-bridge"]:  # an ACP agent starts the app as its line to Jarvis's shared tools
+        tool_bridge.main()
+        return 0
     # A double-clicked app starts in "/" (macOS) or the install folder, so chats start in the home folder.
     try:
         launch(cwd=str(Path.home()))

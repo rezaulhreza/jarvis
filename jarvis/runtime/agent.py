@@ -249,9 +249,12 @@ def decide(mode: str, risk: str, arguments: dict[str, Any] | None = None) -> str
 
     auto: reading, edits inside the working folder and read-only commands run; the rest asks.
     bypass: nothing asks.
+    Only "exec" is judged by its command. A connector's tool can take any argument, also one named `command`.
     """
     if mode == "bypass" or risk in ("safe", "edit"):
         return "allow"
+    if risk != "exec":
+        return "ask"
     command = (arguments or {}).get("command")
     if isinstance(command, str) and is_read_only_command(command):
         return "allow"
@@ -1420,6 +1423,10 @@ class Turn:
         self._waiting_changed()
         try:
             answer = await future
+        except asyncio.CancelledError:  # the turn stopped, or the agent gave up on the call: no one needs the answer
+            if not self.done:
+                self._emit("approval.resolved", id=call.id, decision="cancelled")
+            raise
         finally:
             self._approvals.pop(call.id, None)
             self._waiting_changed()
@@ -1542,6 +1549,10 @@ class Turn:
         self._waiting_changed()
         try:
             answer = await future
+        except asyncio.CancelledError:
+            if not self.done:
+                self._emit("question.resolved", id=question_id, answer="")
+            raise
         finally:
             self._questions.pop(question_id, None)
             self._waiting_changed()

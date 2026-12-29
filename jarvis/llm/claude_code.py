@@ -21,10 +21,12 @@ from .base import Provider
 from .catalog import flag
 from .convert import images, one_line, picture, transcript, user_text
 from .names import model_name
+from .tool_host import MCP_SERVER, content_of
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 _TOOLS = ["Read", "Glob", "Grep", "Bash", "Edit", "Write", "WebSearch", "WebFetch", "Agent"]
-# Any tool not named here (Bash, a plugin's tool, a user's MCP server) is "exec": it asks in auto mode.
+# Any tool not named here (Bash, a plugin's tool) is "exec" and asks in auto mode. A tool of the user's MCP servers is
+# "connector": it asks too, whatever its arguments say.
 _RISK = {"Read": "safe", "Glob": "safe", "Grep": "safe", "WebSearch": "safe", "WebFetch": "safe", "Agent": "safe",
          "Task": "safe", "TodoWrite": "safe", "Skill": "safe", "ToolSearch": "safe", "LSP": "safe",
          "TaskOutput": "safe", "BashOutput": "safe", "ListMcpResourcesTool": "safe", "ReadMcpResourceTool": "safe",
@@ -37,7 +39,6 @@ _ALIASES = ("opus", "fable", "sonnet", "haiku")  # Claude Code takes these for t
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 # A key in the environment would make Claude Code bill the API instead of the subscription.
 _SCRUB = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
-MCP_SERVER = "jarvis"
 
 
 # Where Claude Code finds Git Bash on Windows: the user's setting, not a leak from an outer session.
@@ -174,7 +175,7 @@ class ClaudeCodeProvider(Provider):
         async def can_use(name: str, arguments: dict[str, Any], context: Any):
             if request.approve is None:
                 return PermissionResultDeny(message="No one is here to approve this.")
-            risk = hosted_risk.get(name) or _RISK.get(name, "exec")
+            risk = hosted_risk.get(name) or _RISK.get(name, "connector" if name.startswith("mcp__") else "exec")
             call = Approval(context.tool_use_id or f"claude_{name}", _display_name(name), arguments, risk)
             if await request.approve(call):
                 return PermissionResultAllow()
@@ -530,9 +531,7 @@ def _host_tools(tools: list[Any], cwd: str) -> Any:
         @sdk_tool(item.name, item.description, item.parameters)
         async def handler(arguments: dict[str, Any]) -> dict[str, Any]:
             result = await item.run(arguments or {}, ToolContext(cwd=cwd))
-            content = [{"type": "text", "text": result.output}]
-            content += [{"type": "image", "data": p["data"], "mimeType": p["media_type"]} for p in result.images]
-            return {"content": content, "is_error": result.is_error}
+            return {"content": content_of(result), "is_error": result.is_error}
         return handler
 
     return create_sdk_mcp_server(MCP_SERVER, "1.0.0", [wrap(item) for item in tools])

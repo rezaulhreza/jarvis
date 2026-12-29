@@ -32,7 +32,9 @@ jarvis/
 │   ├── anthropic_api.py  # Anthropic API (official SDK)
 │   ├── claude_code.py    # Claude subscription (Claude Agent SDK)
 │   ├── codex.py          # ChatGPT subscription (codex app-server)
-│   └── acp.py            # Any Agent Client Protocol agent, over stdio
+│   ├── acp.py            # Any Agent Client Protocol agent, over stdio
+│   ├── tool_host.py      # Jarvis's shared tools for Codex and ACP agents (MCP, for one turn)
+│   └── tool_bridge.py    # The same tools for an agent that knows only stdio servers
 ├── runtime/          # The agent
 │   ├── agent.py          # Turn loop, approvals (decide), retries, compaction, goals
 │   ├── tools.py          # Tool, core_tools(), shell, background jobs, web tools
@@ -108,7 +110,7 @@ An OpenAI-compatible provider is one line in `jarvis/llm/providers.json`, with i
 
 ### Adding a tool
 
-A tool is a `Tool` in `jarvis/runtime/tools.py`, `file_tools.py` or `search_tools.py` (or in `services.py` when it needs settings or memory): a JSON schema, a risk (`safe`, `edit`, `exec`) and an async `run`.
+A tool is a `Tool` in `jarvis/runtime/tools.py`, `file_tools.py` or `search_tools.py` (or in `services.py` when it needs settings or memory): a JSON schema, a risk (`safe`, `edit`, `exec`; `connector` for the tools of MCP servers) and an async `run`.
 
 ### Permissions
 

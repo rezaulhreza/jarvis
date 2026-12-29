@@ -482,6 +482,7 @@ class JarvisApp(App[None]):
         self.queued: list[str] = []  # messages to send after the running turn
         self.steering: list[str] = []  # messages sent into the running turn, not yet read by the model
         self.tools: dict[str, ToolCard] = {}
+        self.asking: dict[str, Picker] = {}  # the questions on the screen
         self._answer: Markdown | None = None
         self._stream: Any = None
         self._thinking: Thinking | None = None
@@ -837,8 +838,11 @@ class JarvisApp(App[None]):
         elif kind == "question.request":
             rows = [(option, option, "") for option in event["options"]]
             self.bell()
-            self.push_screen(Picker(event["question"], rows, allow_custom=True),
-                             lambda answer, question_id=event["id"]: self.answer(question_id, answer))
+            picker = self.asking[event["id"]] = Picker(event["question"], rows, allow_custom=True)
+            self.push_screen(picker, lambda answer, question_id=event["id"]: self.answer(question_id, answer))
+        elif kind == "question.resolved":
+            if self.asking.pop(event["id"], None) is self.screen:  # no answer came: the agent stopped waiting
+                self.screen.dismiss(None)
         elif kind == "usage":
             self._usage, self._ctx = event["usage"], event["context"]
         elif kind == "notice":

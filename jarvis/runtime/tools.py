@@ -18,8 +18,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,11 @@ from urllib.parse import urlparse
 import httpx
 
 MAX_OUTPUT = 40_000
+_SEARCH_TRIES = 3
+_SEARCH_RETRY_SECONDS = 8  # no new try after this, so a slow search still ends with its own error
+_TAVILY_URL = "https://api.tavily.com/search"
+_TAVILY_ERRORS = {401: "Tavily refused the API key.", 429: "Tavily is getting too many requests.",
+                  432: "The Tavily key or plan reached its limit.", 433: "The Tavily pay-as-you-go limit is reached."}
 
 
 @dataclass(slots=True)
@@ -397,6 +403,7 @@ class WebConfig:
     searxng_url: str = ""
     firecrawl_url: str = ""
     firecrawl_key: str = ""
+    tavily_key: str = ""
 
     @classmethod
     def load(cls, section: dict[str, Any] | None = None) -> WebConfig:
@@ -407,6 +414,7 @@ class WebConfig:
             searxng_url=(os.environ.get("SEARXNG_URL") or str(section.get("searxng_url") or "")).rstrip("/"),
             firecrawl_url=(url or ("https://api.firecrawl.dev" if key else "")).rstrip("/"),
             firecrawl_key=key,
+            tavily_key=os.environ.get("TAVILY_API_KEY") or str(section.get("tavily_api_key") or ""),
         )
 
     def firecrawl_headers(self) -> dict[str, str]:
@@ -485,6 +493,23 @@ async def _search_searxng(query: str, count: int, web: WebConfig) -> ToolResult:
     return ToolResult(_format_results(found) if found else "No results.", meta={"via": "searxng"})
 
 
+async def _search_tavily(query: str, count: int, web: WebConfig) -> ToolResult:
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            # "basic" costs one credit for each search.
+            response = await client.post(_TAVILY_URL, headers={"Authorization": f"Bearer {web.tavily_key}"},
+                                         json={"query": query, "max_results": count, "search_depth": "basic"})
+        if response.status_code >= 400:
+            return ToolResult(_TAVILY_ERRORS.get(response.status_code, f"Tavily answered {response.status_code}."), True)
+        rows = response.json().get("results") or []
+        found = [(str(r.get("title", "")), str(r.get("url", "")), str(r.get("content", ""))) for r in rows]
+    except httpx.HTTPError:
+        return ToolResult("Tavily could not be reached.", True)
+    except (ValueError, AttributeError):
+        return ToolResult("Tavily sent an answer that Jarvis cannot read.", True)
+    return ToolResult(_format_results(found) if found else "No results.", meta={"via": "tavily"})
+
+
 async def _search_firecrawl(query: str, count: int, web: WebConfig) -> ToolResult | None:
     try:
         async with httpx.AsyncClient(timeout=30) as client:
@@ -506,6 +531,14 @@ async def _web_search(arguments: dict[str, Any], context: ToolContext, web: WebC
     count = min(max(int(arguments.get("max_results") or 6), 1), 10)
     if web.searxng_url:
         return await _search_searxng(query, count, web)
+    if web.tavily_key:
+        result = await _search_tavily(query, count, web)
+        if not result.is_error:
+            return result
+        # Another search still answers, but the user must see that the key does not work.
+        other = await _web_search(arguments, context, replace(web, tavily_key=""))
+        other.output = f"{result.output} Jarvis used another search instead.\n\n{other.output}"
+        return other
     if web.firecrawl_url:
         result = await _search_firecrawl(query, count, web)
         if result is not None:
@@ -514,8 +547,19 @@ async def _web_search(arguments: dict[str, Any], context: ToolContext, web: WebC
         from ddgs import DDGS
     except ImportError:
         return ToolResult("Web search needs a back end: set SEARXNG_URL, or install ddgs (pip install ddgs).", True)
+
+    def built_in() -> list[dict[str, Any]]:
+        started = time.monotonic()
+        for left in range(_SEARCH_TRIES - 1, -1, -1):
+            try:
+                return list(DDGS().text(query, max_results=count))
+            except Exception:  # the engines often send nothing the first time, and each try picks them in a new order
+                if not left or time.monotonic() - started > _SEARCH_RETRY_SECONDS:
+                    raise
+        return []
+
     try:
-        rows = await asyncio.wait_for(asyncio.to_thread(lambda: list(DDGS().text(query, max_results=count))), 25)
+        rows = await asyncio.wait_for(asyncio.to_thread(built_in), 25)
     except asyncio.TimeoutError:
         return ToolResult("The search took too long. Try again.", True)
     except Exception as exc:  # the search library raises many types

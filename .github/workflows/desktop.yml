@@ -42,6 +42,9 @@ jobs:
         run: pytest -q
       - name: Package
         run: pyinstaller packaging/jarvis.spec --noconfirm
+      - name: Check the packaged tool bridge
+        shell: bash
+        run: python packaging/check_bridge.py ${{ matrix.name == 'macos' && 'dist/Jarvis.app/Contents/MacOS/Jarvis' || matrix.name == 'windows' && 'dist/Jarvis/Jarvis.exe' || 'dist/Jarvis/Jarvis' }}
       - name: Archive (macOS)
         if: matrix.name == 'macos'
         run: ditto -c -k --keepParent dist/Jarvis.app Jarvis-macos.zip

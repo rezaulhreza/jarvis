@@ -52,6 +52,7 @@ function Pictures({ images }: { images: ToolImage[] }) {
 const RISK_COPY: Record<string, string> = {
   exec: 'Jarvis wants to run this.',
   edit: 'Jarvis wants to change a file.',
+  connector: 'Jarvis wants to use this connector.',
 }
 
 /**
