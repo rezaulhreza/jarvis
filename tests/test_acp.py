@@ -109,7 +109,14 @@ FAKE_AGENT = textwrap.dedent('''
         elif method == "session/prompt":
             session = params["sessionId"]
             text = " ".join(block.get("text", "") for block in params["prompt"] if block.get("type") == "text")
-            if "hello" in text:
+            if "write-to" in text:  # a file change that names its file in an earlier update, as OpenCode does
+                update(session, {"sessionUpdate": "tool_call", "toolCallId": "t-w", "title": "edit", "kind": "edit",
+                                 "status": "pending", "rawInput": {}})
+                update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "t-w", "status": "in_progress",
+                                 "locations": [{"path": text.split("write-to ")[1].strip()}]})
+                log({"outcome": ask(session, "t-w", "edit", "edit")})
+                send({"id": mid, "result": {"stopReason": "end_turn"}})
+            elif "hello" in text:
                 update(session, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}})
                 update(session, {"sessionUpdate": "plan", "entries": [
                     {"content": "Look", "priority": "high", "status": "in_progress"},

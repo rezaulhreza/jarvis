@@ -1,8 +1,9 @@
 """The tools Jarvis runs itself.
 
 Each tool has a JSON schema, a risk level and an async ``run``. Risk decides
-whether a call needs approval: ``safe`` reads, ``edit`` changes files,
-``exec`` runs commands.
+whether a call needs approval: ``safe`` reads, ``edit`` changes files in the
+working folder, ``exec`` runs commands. ``change_risk`` gives a file change its
+risk: ``outside`` and ``guarded`` changes ask first.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+from .config import data_dir
 
 MAX_OUTPUT = 40_000
 _SEARCH_TRIES = 3
@@ -108,8 +111,74 @@ def inside_cwd(path: str, context: ToolContext) -> bool:
     try:
         resolve(path, context).relative_to(Path(context.cwd or os.getcwd()).resolve())
         return True
-    except (ValueError, OSError):
+    except (ValueError, OSError, RuntimeError):  # RuntimeError: "~name" of a user who does not exist
         return False
+
+
+# --- file changes ------------------------------------------------------------
+
+# Files and folders that an agent or git takes orders from: what runs without a question, hooks, servers to start.
+# Who changes one of them can run anything, so a change asks first, also inside the working folder.
+_GUARDED = frozenset((".git", ".jarvis", ".claude", ".claude.json", ".mcp.json", ".codex", ".agents", ".gemini",
+                      ".opencode", "opencode.json", "opencode.jsonc", ".qwen", ".kimi", ".copilot"))
+_GUARDED_HOME = ("library", "appdata")  # with every hidden name there: shell profiles, SSH keys, programs that start at login
+_PATH_KEYS = ("path", "file_path", "filePath", "filepath", "notebook_path")
+
+
+def changed_paths(arguments: Mapping[str, Any]) -> list[str]:
+    """The files that a call to a file tool names, whichever agent the tool belongs to."""
+    listed = arguments.get("paths")
+    found = [*(arguments.get(key) for key in _PATH_KEYS), *(listed if isinstance(listed, list) else [])]
+    return [path for path in found if isinstance(path, str) and path]
+
+
+def change_risk(arguments: Mapping[str, Any], context: ToolContext) -> str:
+    """The risk of a file change. Only ``edit``, a change inside the working folder, runs in auto mode.
+
+    ``guarded`` is a file that can decide what runs (see ``_GUARDED``). ``outside`` is any other file outside the
+    working folder, or a change that does not say which file it is for.
+    """
+    paths = changed_paths(arguments)
+    try:
+        if any(_is_guarded(path, context) for path in paths):
+            return "guarded"
+    except (ValueError, OSError, RuntimeError):
+        return "outside"
+    return "edit" if paths and all(inside_cwd(path, context) for path in paths) else "outside"
+
+
+def _is_guarded(path: str, context: ToolContext) -> bool:
+    cwd = Path(context.cwd or os.getcwd())
+    typed = Path(os.path.normpath(cwd / Path(path).expanduser()))  # a guarded name can be a link to another folder
+    return any(_guards(target, cwd.resolve()) for target in (resolve(path, context), typed))
+
+
+def _guards(path: Path, cwd: Path) -> bool:
+    own = (data_dir(), os.environ.get("CLAUDE_CONFIG_DIR"), os.environ.get("CODEX_HOME"))
+    if any(folder and _below(path, Path(folder).expanduser().resolve()) is not None for folder in own):
+        return True
+    inside = _below(path, cwd)
+    # Inside the working folder only the names from there on count: the folder itself can be in .claude/worktrees.
+    if _GUARDED.intersection(_names(path) if inside is None else (*_names(cwd)[-1:], *inside)):
+        return True
+    if inside == ("head",):  # with a "config" next to it, git takes the folder itself for a repository
+        return True
+    home = Path.home().resolve()
+    under = _below(path, home)
+    if not under or not (under[0].startswith(".") or under[0] in _GUARDED_HOME):
+        return False
+    return (_below(cwd, home) or ("",))[0] != under[0]  # unless the user opened that folder, or one inside it
+
+
+def _names(path: Path) -> tuple[str, ...]:
+    """The parts of a path as macOS and Windows compare them: in any case, and without dots or spaces at the end."""
+    return tuple(part.rstrip(". ").casefold() for part in path.parts)
+
+
+def _below(path: Path, folder: Path) -> tuple[str, ...] | None:
+    """The names that lead from ``folder`` to ``path``, or None when it is somewhere else."""
+    names, start = _names(path), _names(folder)
+    return names[len(start):] if names[:len(start)] == start else None
 
 
 # --- shell -------------------------------------------------------------------

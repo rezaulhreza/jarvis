@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .tools import Tool, ToolContext, ToolResult, clip, inside_cwd, resolve, schema
+from .tools import Tool, ToolContext, ToolResult, change_risk, clip, resolve, schema
 
 MAX_READ_LINES = 2000
 MAX_LINE = 2000  # characters of one line; a minified file can be one enormous line
@@ -509,11 +509,6 @@ async def list_dir(arguments: dict[str, Any], context: ToolContext) -> ToolResul
 #
 # A description is read by the model on every request, so each one says what the
 # tool does and the one rule that prevents the usual mistake, and nothing else.
-
-def change_risk(arguments: dict[str, Any], context: ToolContext) -> str:
-    """A change inside the working folder runs in auto mode. Outside it, the user says yes first."""
-    return "edit" if inside_cwd(str(arguments.get("path", "")), context) else "exec"
-
 
 def file_tools() -> list[Tool]:
     string = {"type": "string"}

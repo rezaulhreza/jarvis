@@ -79,7 +79,7 @@ jarvis -m claude/opus         # use another model for one chat
 
 ## Permissions
 
-In `auto` mode, which is the default, Jarvis reads files, edits files in the working folder and runs read-only commands without asking. It asks before any other command and before it writes outside the working folder. In `bypass` mode it never asks, so use it only where a mistake costs little. Pick the mode with `/mode` in a chat or `--mode` on the command line.
+In `auto` mode, which is the default, Jarvis reads files, edits files in the working folder and runs read-only commands without asking. It asks before any other command and before it writes outside the working folder. It also asks before it changes a file that can control what runs, such as the settings of Claude Code or git, wherever that file is. In `bypass` mode it never asks, so use it only where a mistake costs little. Pick the mode with `/mode` in a chat or `--mode` on the command line.
 
 ## More
 

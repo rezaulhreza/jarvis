@@ -44,7 +44,7 @@ A new kind of output is a new event, never a special case in one UI. The stream 
 
 ## Permissions
 
-`decide()` in `jarvis/runtime/agent.py` is the only place that decides whether a tool call asks first. It looks at the permission mode, the tool's risk (`safe`, `edit`, `exec`, or `connector` for a tool of an MCP server) and, for `exec`, whether the shell command only reads. A connector's tool that can change something always asks in auto mode, whatever its arguments say. Every provider's permission requests come to the same function.
+`decide()` in `jarvis/runtime/agent.py` is the only place that decides whether a tool call asks first. It looks at the permission mode, the tool's risk (`safe`, `edit`, `outside`, `guarded`, `exec`, or `connector` for a tool of an MCP server) and, for `exec`, whether the shell command only reads. `change_risk()` in `jarvis/runtime/tools.py` gives a file change its risk from its path, for Jarvis's own tools and for the agents that run their own: `edit` inside the working folder, `outside` elsewhere, and `guarded` for a file that can decide what runs without a question, such as `.claude/settings.json`, `.git/config`, Jarvis's own settings or a shell profile. Only `edit` runs in auto mode. "Always allow" for a guarded file covers that one file. A connector's tool that can change something always asks in auto mode, whatever its arguments say. Every provider's permission requests come to the same function.
 
 ## Tools
 

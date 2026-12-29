@@ -261,7 +261,9 @@ def approval_text(event: dict[str, Any]) -> tuple[str, str]:
         body = json.dumps(arguments, ensure_ascii=False, indent=1)
     body = body if len(body) <= 3000 else body[:3000] + "\n…"
     always = str(event.get("always") or name)
-    if ":" in always:
+    if event.get("risk") == "guarded":
+        scope = f"This file can control what runs on the computer. Always allow lets {name} change only this file again in this chat."
+    elif ":" in always:
         program = always.split(":", 1)[1]
         scope = ("Always allow lets this exact command run again without asking in this chat." if " " in program
                  else f"Always allow lets every {program} command run without asking in this chat.")

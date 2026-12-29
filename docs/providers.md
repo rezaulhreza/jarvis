@@ -76,11 +76,11 @@ The web API takes the same field: `PUT /api/providers/claude` with `{"lean": tru
 
 ### Permissions in full mode
 
-Claude asks Jarvis before any call that needs permission, in both modes. A tool that Jarvis does not know, for example a plugin's tool, asks first in `auto` mode. Jarvis asks its own questions, so Claude Code's question tool is off.
+Claude asks Jarvis before any call that needs permission, in both modes. In `auto` mode Claude edits files in the working folder without a question. Jarvis asks before a change outside it, and before a change to a file that can control what runs, such as `.claude/settings.json`. A tool that Jarvis does not know, for example a plugin's tool, asks first in `auto` mode. Jarvis asks its own questions, so Claude Code's question tool is off.
 
 Your Claude Code settings still apply in full mode. A `permissions.allow` rule there lets a matching call run without Jarvis asking, and so does a `PreToolUse` hook that allows the call. A `deny` rule still blocks the call. Lean mode loads none of your settings, so Jarvis decides every call that needs permission.
 
-Codex sends its commands and file changes to Jarvis for approval. Some actions of its plugins, apps and computer use run without Jarvis being asked. Use `lean` if that matters to you.
+Codex works in its own sandbox and sends the commands and file changes that need more to Jarvis for approval. Jarvis checks the files of a change in the same way. Some actions of its plugins, apps and computer use run without Jarvis being asked. Use `lean` if that matters to you.
 
 ## ACP agents
 
@@ -104,7 +104,7 @@ The agent uses its own sign-in and tools, and gets Jarvis's [shared tools](#shar
 
 The model list of an agent starts with its own choice, which leaves the model to the agent's settings. After it come the models the agent reports over the protocol. For OpenCode, Jarvis also reads `opencode models` when the session reports none. An agent that needs a sign-in or reports no models shows only its own choice. `jarvis models <id>` prints the list. A chat that changes its model starts a new session with the agent and sends the earlier messages as text.
 
-In `auto` mode the agent reads, searches and edits files without a question. Jarvis asks before it deletes a file, runs a command or does anything it does not describe. "Always allow" is remembered by Jarvis.
+In `auto` mode the agent reads, searches and edits files in the working folder without a question. Jarvis asks before it changes a file outside that folder or a file that can control what runs, and before it deletes a file, runs a command or does anything it does not describe. "Always allow" is remembered by Jarvis.
 
 Jarvis never picks an agent by itself. Choose one with `jarvis use <id>`. If the agent needs a sign-in, Jarvis names the sign-in methods the agent offers. Sign in with the agent's own command, then try again.
 

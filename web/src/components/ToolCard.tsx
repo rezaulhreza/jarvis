@@ -52,17 +52,20 @@ function Pictures({ images }: { images: ToolImage[] }) {
 const RISK_COPY: Record<string, string> = {
   exec: 'Jarvis wants to run this.',
   edit: 'Jarvis wants to change a file.',
+  outside: 'Jarvis wants to change something outside the working folder.',
+  guarded: 'Jarvis wants to change a file that can control what runs on this computer.',
   connector: 'Jarvis wants to use this connector.',
 }
 
 /**
  * The words of the "always" button. The server's key is the tool, a colon, then one program ("Bash:git")
- * or a whole chained command; a tool with no command has no colon.
+ * or a whole chained command; a tool with no command has no colon. A guarded file is allowed on its own.
  */
 function alwaysLabel(tool: ToolItem): string {
   const key = tool.approval?.always ?? ''
   const cut = key.indexOf(':')
   if (cut === -1) return `Always allow ${toolTitle(tool).label}`
+  if (tool.approval?.risk === 'guarded') return 'Always allow this file'
   const rest = key.slice(cut + 1).trim()
   return /\s/.test(rest) || !rest ? 'Always allow this command' : `Always allow ${rest}`
 }

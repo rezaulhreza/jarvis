@@ -15,7 +15,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
-from ..runtime.tools import child_env, find_program
+from ..runtime.tools import ToolContext, change_risk, child_env, find_program
 from . import types as ev
 from .base import Provider
 from .catalog import flag
@@ -26,7 +26,7 @@ from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 _TOOLS = ["Read", "Glob", "Grep", "Bash", "Edit", "Write", "WebSearch", "WebFetch", "Agent"]
 # Any tool not named here (Bash, a plugin's tool) is "exec" and asks in auto mode. A tool of the user's MCP servers is
-# "connector": it asks too, whatever its arguments say.
+# "connector": it asks too, whatever its arguments say. The path of an "edit" decides whether it asks: see change_risk.
 _RISK = {"Read": "safe", "Glob": "safe", "Grep": "safe", "WebSearch": "safe", "WebFetch": "safe", "Agent": "safe",
          "Task": "safe", "TodoWrite": "safe", "Skill": "safe", "ToolSearch": "safe", "LSP": "safe",
          "TaskOutput": "safe", "BashOutput": "safe", "ListMcpResourcesTool": "safe", "ReadMcpResourceTool": "safe",
@@ -176,6 +176,8 @@ class ClaudeCodeProvider(Provider):
             if request.approve is None:
                 return PermissionResultDeny(message="No one is here to approve this.")
             risk = hosted_risk.get(name) or _RISK.get(name, "connector" if name.startswith("mcp__") else "exec")
+            if risk == "edit" and name in _RISK:
+                risk = change_risk(arguments, ToolContext(cwd=request.cwd))
             call = Approval(context.tool_use_id or f"claude_{name}", _display_name(name), arguments, risk)
             if await request.approve(call):
                 return PermissionResultAllow()

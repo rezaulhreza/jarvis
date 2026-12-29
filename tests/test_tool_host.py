@@ -375,6 +375,9 @@ async def codex_turn(monkeypatch, items=(), **fields):
         async def request(self, method, params):
             return 1
 
+        async def send(self, message):
+            calls.append(("send", message))
+
         async def read(self):
             step = waiting.pop(0)
             return await step(calls) if callable(step) else step

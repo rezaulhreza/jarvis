@@ -95,6 +95,7 @@ The risk decides when Jarvis asks first, so pick it with care:
 |---|---|---|
 | `safe` | Only reads | Runs |
 | `edit` | Changes files in the working folder | Runs |
+| `outside` | Changes something outside the working folder | Asks first |
 | `exec` | Anything else | Asks first |
 
 Return errors as `ToolResult(message, True)`. The model reads the message and can correct itself. The tests in `tests/test_file_tools.py` show how to test a tool without a model or the network.
