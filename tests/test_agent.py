@@ -169,6 +169,20 @@ async def test_provider_that_runs_its_own_tools_gets_approvals_through_jarvis(ha
     assert provider.requests[0].tools == [] and len(provider.requests) == 1
 
 
+async def test_an_approval_the_agent_gave_up_on_is_closed(harness):
+    async def give_up(request):
+        waiting = asyncio.create_task(request.approve(Approval("p1", "send", {}, "connector")))
+        await asyncio.sleep(0.05)
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        return ev.tool_result("p1", "gave up", True, origin="provider")
+
+    agent, provider, session = harness([[ev.tool_start("p1", "send", "provider"), ev.tool_call("p1", "send", {}, origin="provider"),
+                                         give_up, *say("Sorry.")]], runs_tools=True)
+    events = await run(agent, session, "send it")
+    assert last(events, "approval.resolved")["decision"] == "cancelled" and last(events, "turn.end")["reason"] == "end"
+
+
 async def test_late_subscriber_gets_the_whole_turn(harness):
     agent, provider, session = harness([say("Replayed.")])
     turn = agent.start_turn(session["id"], [{"type": "text", "text": "hi"}])

@@ -1423,6 +1423,10 @@ class Turn:
         self._waiting_changed()
         try:
             answer = await future
+        except asyncio.CancelledError:  # the turn stopped, or the agent gave up on the call: no one needs the answer
+            if not self.done:
+                self._emit("approval.resolved", id=call.id, decision="cancelled")
+            raise
         finally:
             self._approvals.pop(call.id, None)
             self._waiting_changed()
@@ -1545,6 +1549,10 @@ class Turn:
         self._waiting_changed()
         try:
             answer = await future
+        except asyncio.CancelledError:
+            if not self.done:
+                self._emit("question.resolved", id=question_id, answer="")
+            raise
         finally:
             self._questions.pop(question_id, None)
             self._waiting_changed()

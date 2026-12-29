@@ -5,6 +5,7 @@
 ### Fixed
 
 - A connector's tool that can change something always asks first in auto mode. Before, a call with an extra `command` argument, such as `ls`, ran without a question. Shell commands work as before.
+- A question or an approval closes when the AI no longer waits for the answer.
 - ChatGPT and ACP agents such as OpenCode can use Jarvis's memory, chat history, skills, knowledge base, artifacts, connectors and computer use. Before, only Claude and the models that Jarvis runs itself could.
 
 ## 1.3.0

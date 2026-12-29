@@ -799,9 +799,9 @@ class TelegramBot:
                 elif kind in ("approval.resolved", "question.resolved"):
                     if kind == "question.resolved":
                         chat.question = None
-                        note = f'Answered "{event.get("answer") or ""}".'
+                        note = f'Answered "{event["answer"]}".' if event.get("answer") else "Closed without an answer."
                     else:
-                        decisions = {"once": "Allowed once.", "always": "Allowed for the rest of this chat."}
+                        decisions = {"once": "Allowed once.", "always": "Allowed for the rest of this chat.", "cancelled": "No longer needed."}
                         note = decisions.get(str(event.get("decision")), "Denied.")
                     await self._close_card(chat, event["id"], note)
                     reply.status = "Working on it."
