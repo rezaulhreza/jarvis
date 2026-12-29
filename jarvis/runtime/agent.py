@@ -249,9 +249,12 @@ def decide(mode: str, risk: str, arguments: dict[str, Any] | None = None) -> str
 
     auto: reading, edits inside the working folder and read-only commands run; the rest asks.
     bypass: nothing asks.
+    Only "exec" is judged by its command. A connector's tool can take any argument, also one named `command`.
     """
     if mode == "bypass" or risk in ("safe", "edit"):
         return "allow"
+    if risk != "exec":
+        return "ask"
     command = (arguments or {}).get("command")
     if isinstance(command, str) and is_read_only_command(command):
         return "allow"

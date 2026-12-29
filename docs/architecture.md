@@ -44,7 +44,7 @@ A new kind of output is a new event, never a special case in one UI. The stream 
 
 ## Permissions
 
-`decide()` in `jarvis/runtime/agent.py` is the only place that decides whether a tool call asks first. It looks at the permission mode, the tool's risk (`safe`, `edit` or `exec`) and, for a shell command, whether the command only reads. Every provider's permission requests come to the same function.
+`decide()` in `jarvis/runtime/agent.py` is the only place that decides whether a tool call asks first. It looks at the permission mode, the tool's risk (`safe`, `edit`, `exec`, or `connector` for a tool of an MCP server) and, for `exec`, whether the shell command only reads. A connector's tool that can change something always asks in auto mode, whatever its arguments say. Every provider's permission requests come to the same function.
 
 ## Tools
 
@@ -62,7 +62,7 @@ A `ToolResult` can carry `images`, as base64 data with a media type. Screenshots
 
 ## Connectors
 
-`jarvis/runtime/connectors.py` starts the MCP servers set under `connectors` in the settings file, over stdio or HTTP, and turns each of their tools into a `Tool`. A tool that the server marks as read-only gets the risk `safe`, and every other tool gets `exec`. The Browser Pilot connector for `jarvis browser-use` is set up here too.
+`jarvis/runtime/connectors.py` starts the MCP servers set under `connectors` in the settings file, over stdio or HTTP, and turns each of their tools into a `Tool`. A tool that the server marks as read-only gets the risk `safe`, and every other tool gets `connector`. The Browser Pilot connector for `jarvis browser-use` is set up here too.
 
 ## Computer use
 

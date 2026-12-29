@@ -200,6 +200,9 @@ def test_permission_table():
     assert decide("auto", "safe") == "allow" and decide("auto", "edit") == "allow"
     assert decide("auto", "exec", {"command": "rm -rf build"}) == "ask" and decide("auto", "exec") == "ask"
     assert decide("auto", "exec", {"command": "echo hello"}) == "allow"
+    # A connector's tool can take any argument. A harmless "command" must not let it through.
+    assert decide("auto", "connector", {"to": "a@example.com", "command": "echo hello"}) == "ask"
+    assert decide("bypass", "connector") == "allow"
     assert decide("bypass", "exec", {"command": "rm -rf build"}) == "allow"
     assert grant_key("bash", {"command": "git status"}) == "bash:git" and grant_key("write_file", {"path": "a"}) == "write_file"
     assert grant_key("Bash", {"command": "cd /x && rm -rf y"}) == "Bash:cd /x && rm -rf y"

@@ -25,7 +25,8 @@ from .tool_host import MCP_SERVER, content_of
 from .types import Approval, Event, ModelInfo, ProviderError, Request, Status
 
 _TOOLS = ["Read", "Glob", "Grep", "Bash", "Edit", "Write", "WebSearch", "WebFetch", "Agent"]
-# Any tool not named here (Bash, a plugin's tool, a user's MCP server) is "exec": it asks in auto mode.
+# Any tool not named here (Bash, a plugin's tool) is "exec" and asks in auto mode. A tool of the user's MCP servers is
+# "connector": it asks too, whatever its arguments say.
 _RISK = {"Read": "safe", "Glob": "safe", "Grep": "safe", "WebSearch": "safe", "WebFetch": "safe", "Agent": "safe",
          "Task": "safe", "TodoWrite": "safe", "Skill": "safe", "ToolSearch": "safe", "LSP": "safe",
          "TaskOutput": "safe", "BashOutput": "safe", "ListMcpResourcesTool": "safe", "ReadMcpResourceTool": "safe",
@@ -174,7 +175,7 @@ class ClaudeCodeProvider(Provider):
         async def can_use(name: str, arguments: dict[str, Any], context: Any):
             if request.approve is None:
                 return PermissionResultDeny(message="No one is here to approve this.")
-            risk = hosted_risk.get(name) or _RISK.get(name, "exec")
+            risk = hosted_risk.get(name) or _RISK.get(name, "connector" if name.startswith("mcp__") else "exec")
             call = Approval(context.tool_use_id or f"claude_{name}", _display_name(name), arguments, risk)
             if await request.approve(call):
                 return PermissionResultAllow()

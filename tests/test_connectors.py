@@ -41,7 +41,7 @@ async def test_stdio_connector_lists_and_calls_tools(tmp_path):
         assert status["broken"]["error"].startswith("The command definitely-not-a-real-command was not found.")
         assert "off" not in status
         tools = {tool.name: tool for tool in connectors.tools()}
-        assert tools["demo__add"].risk == "safe" and tools["demo__wipe"].risk == "exec"
+        assert tools["demo__add"].risk == "safe" and tools["demo__wipe"].risk == "connector"
         result = await tools["demo__add"].run({"a": 2, "b": 3}, None)
         assert result.output == "5" and not result.is_error
     finally:

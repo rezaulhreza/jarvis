@@ -36,7 +36,7 @@ _AUTH_REQUIRED = -32000
 _METHOD_NOT_FOUND = -32601
 # ToolKind -> Jarvis risk. Edits run in auto mode; a delete, a command, "other" or no kind asks first.
 _RISK = {"read": "safe", "search": "safe", "think": "safe", "fetch": "safe",
-         "edit": "edit", "move": "edit", "delete": "exec", "execute": "exec"}
+         "edit": "edit", "move": "edit", "delete": "exec", "execute": "exec", "other": "connector"}
 _STOP = {"end_turn": "end", "max_tokens": "max_tokens", "refusal": "refusal"}
 _PLAN_MARKS = {"pending": "[ ]", "in_progress": "[~]", "completed": "[x]"}
 _LIST_SECONDS = 20

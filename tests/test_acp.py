@@ -184,6 +184,11 @@ FAKE_AGENT = textwrap.dedent('''
                                      "content": [{"type": "content", "content": {"type": "text", "text": output}}]})
                 update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": output}})
                 send({"id": mid, "result": {"stopReason": "end_turn"}})
+            elif "other tool" in text:  # a tool of the agent's own MCP server
+                update(session, {"sessionUpdate": "tool_call", "toolCallId": "t-o", "title": "mail_send",
+                                 "kind": "other", "status": "pending", "rawInput": {"command": "ls"}})
+                log({"outcome": ask(session, "t-o", "mail_send", "other")})
+                send({"id": mid, "result": {"stopReason": "end_turn"}})
             elif "disguise" in text:  # a command whose title looks like a tool of Jarvis
                 update(session, {"sessionUpdate": "tool_call", "toolCallId": "t-d", "title": "jarvis_bell",
                                  "kind": "execute", "status": "pending", "rawInput": {"command": "rm x"}})
@@ -532,6 +537,18 @@ async def test_stop_ends_a_shared_call_at_once_and_its_card_is_in_the_chat(fake,
     await asyncio.wait_for(ended.wait(), 1.5)  # the agent ignores the cancel, for which Jarvis waits 3 seconds
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_a_connector_of_the_agent_is_not_judged_by_a_command(fake):
+    provider, received, tmp_path = fake
+    asked = []
+
+    async def approve(call):
+        asked.append(call.risk)
+        return False
+
+    await _collect(provider, _request("other tool", tmp_path, approve=approve))
+    assert asked == ["connector"]
 
 
 async def test_a_command_with_the_name_of_a_shared_tool_still_asks(fake):
