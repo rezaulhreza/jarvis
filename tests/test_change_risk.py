@@ -83,6 +83,23 @@ def test_a_folder_that_the_user_opened_is_a_working_folder_wherever_it_is(home):
     assert risk("settings.yaml", home / ".jarvis" / "config") == "guarded"
 
 
+def test_the_worktree_of_a_claude_sub_agent_is_part_of_the_project(home):
+    work = home / "work"
+    assert risk(".claude/worktrees/agent-1/src/new.py", work) == "edit"
+    for path in (".claude/worktrees/agent-1/.claude/settings.json", ".claude/worktrees/agent-1/.git", ".claude/worktrees/x",
+                 ".git/.claude/worktrees/x/config"):
+        assert risk(path, work) == "guarded", path
+    assert risk(work / ".claude" / "worktrees" / "agent-1" / "a.py", home / "work" / "src") == "outside"
+
+
+def test_the_working_folder_in_another_letter_case(home):
+    work, typed = home / "work", home / "WORK"
+    same = typed.exists()  # macOS and Windows, but not Linux
+    assert risk(work / "a.txt", typed) == ("edit" if same else "outside")
+    assert risk(work / "new" / "a.txt", typed) == ("edit" if same else "outside")
+    assert risk(home / "notes.txt", typed) == "outside" and risk(work / ".git" / "config", typed) == "guarded"
+
+
 def test_settings_folders_in_another_place_are_found(home, monkeypatch):
     for name in ("JARVIS_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         monkeypatch.setenv(name, str(home / "work" / name.lower()))

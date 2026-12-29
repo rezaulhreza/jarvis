@@ -109,8 +109,12 @@ def resolve(path: str, context: ToolContext) -> Path:
 
 def inside_cwd(path: str, context: ToolContext) -> bool:
     try:
-        resolve(path, context).relative_to(Path(context.cwd or os.getcwd()).resolve())
-        return True
+        target, cwd = resolve(path, context), Path(context.cwd or os.getcwd()).resolve()
+        inside = _below(target, cwd)
+        if inside is None:
+            return False
+        folder = [target, *target.parents][len(inside)]
+        return folder == cwd or folder.samefile(cwd)  # the same folder, typed in another letter case
     except (ValueError, OSError, RuntimeError):  # RuntimeError: "~name" of a user who does not exist
         return False
 
@@ -159,7 +163,12 @@ def _guards(path: Path, cwd: Path) -> bool:
         return True
     inside = _below(path, cwd)
     # Inside the working folder only the names from there on count: the folder itself can be in .claude/worktrees.
-    if _GUARDED.intersection(_names(path) if inside is None else (*_names(cwd)[-1:], *inside)):
+    names = _names(path) if inside is None else (*_names(cwd)[-1:], *inside)
+    for start in range(len(names) - 3):
+        if names[start:start + 2] == (".claude", "worktrees"):  # the copy of the project that a sub-agent of Claude works in
+            names = names[:start] + names[start + 3:]
+            break
+    if _GUARDED.intersection(names):
         return True
     if inside == ("head",):  # with a "config" next to it, git takes the folder itself for a repository
         return True
