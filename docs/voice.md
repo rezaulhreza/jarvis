@@ -14,7 +14,7 @@ The built-in voice understands English and 24 other European languages, and it s
 
 2. Start Jarvis. On the first start of the terminal UI, the web UI or the desktop app, the voice downloads in the background, and you can use Jarvis while it does. The install script downloads it during the install.
 
-The download is about 620 MB from the sherpa-onnx releases on GitHub, and the files take about 800 MB in the `voice` folder of your data folder (`~/.jarvis/voice`). Jarvis checks every file against a checksum. If the download stops, for example because you close Jarvis or lose your connection, the next one continues where it stopped.
+The download is about 825 MB from Hugging Face, and the files take the same space in the `voice` folder of your data folder (`~/.jarvis/voice`). Jarvis checks every file against a checksum. If the download stops, for example because you close Jarvis or lose your connection, the next one continues where it stopped.
 
 You see the progress in the window title of the desktop app, in the terminal where `jarvis web` runs, under Voice and images in the settings, and with `jarvis voice status`.
 
