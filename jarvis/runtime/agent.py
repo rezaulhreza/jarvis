@@ -31,7 +31,7 @@ from .hooks import Hooks
 from .prompts import system_prompt
 from .services import Services
 from .titles import Titles
-from .tools import Tool, ToolContext, ToolResult, clip, resolve, schema, validate
+from .tools import Tool, ToolContext, ToolResult, changed_paths, clip, resolve, schema, validate
 from .usage_report import report as usage_page
 
 log = logging.getLogger("jarvis.agent")
@@ -247,7 +247,8 @@ def is_read_only_command(command: str) -> bool:
 def decide(mode: str, risk: str, arguments: dict[str, Any] | None = None) -> str:
     """allow | ask for a tool call in this permission mode.
 
-    auto: reading, edits inside the working folder and read-only commands run; the rest asks.
+    auto: reading, edits inside the working folder and read-only commands run; the rest asks. That includes a change
+    outside the folder ("outside") and one to a file that can decide what runs ("guarded"): see ``change_risk``.
     bypass: nothing asks.
     Only "exec" is judged by its command. A connector's tool can take any argument, also one named `command`.
     """
@@ -261,8 +262,10 @@ def decide(mode: str, risk: str, arguments: dict[str, Any] | None = None) -> str
     return "ask"
 
 
-def grant_key(name: str, arguments: dict[str, Any]) -> str:
-    """What "always allow" covers: the tool, or for shell commands the program."""
+def grant_key(name: str, arguments: dict[str, Any], risk: str = "") -> str:
+    """What "always allow" covers: the tool, for shell commands the program, for a guarded file only that file."""
+    if risk == "guarded":
+        return f"{name}:{', '.join(changed_paths(arguments))}"
     command = arguments.get("command")
     if isinstance(command, str) and command.strip():
         if any(token in command for token in ("&&", "||", ";", "|", ">", "<", "`", "$(", "\n", "&")):
@@ -1412,7 +1415,7 @@ class Turn:
     async def _approve(self, call: Approval) -> bool:
         if decide(self.mode, call.risk, call.input) == "allow":
             return True
-        key = grant_key(call.name, call.input)
+        key = grant_key(call.name, call.input, call.risk)
         grants = self.agent.grants.setdefault(self.session_id, set())
         if key in grants:
             return True

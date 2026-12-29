@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from ..runtime.tools import child_env, find_program, kill_tree, own_group
+from ..runtime.tools import ToolContext, change_risk, child_env, find_program, kill_tree, own_group
 from . import types as ev
 from .base import Provider
 from .catalog import flag
@@ -243,6 +243,7 @@ class CodexProvider(Provider):
 
             failure: dict[str, Any] | None = None
             subagents = _SubAgents()
+            changes: dict[str, list[str]] = {}  # file-change item -> its files, which the approval request leaves out
             while True:
                 message = await (host.next(server.read) if host else server.read())
                 if isinstance(message, Event):
@@ -255,8 +256,9 @@ class CodexProvider(Provider):
                     continue
                 payload = message.get("params") or {}
                 if "id" in message:
-                    await server.send({"id": message["id"], **(await _answer(method, payload, request))})
+                    await server.send({"id": message["id"], **(await _answer(method, payload, request, changes))})
                     continue
+                _note_changes(changes, method, payload)  # also a sub-agent's
                 if host and method in ("item/started", "item/completed"):  # also a sub-agent's: its approval needs the same id
                     item = payload.get("item") or {}
                     if item.get("type") == "mcpToolCall" and item.get("server") == MCP_SERVER:
@@ -441,13 +443,34 @@ def _input(request: Request, seen: int) -> list[dict[str, Any]]:
     return items
 
 
-async def _answer(method: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+def _note_changes(changes: dict[str, list[str]], method: str | None, payload: dict[str, Any]) -> None:
+    """Remember which files a file change is for."""
+    item = payload.get("item") or {}
+    if method == "item/started" and item.get("type") == "fileChange":
+        item_id, listed = item.get("id"), item.get("changes")
+    elif method == "item/fileChange/patchUpdated":
+        item_id, listed = payload.get("itemId"), payload.get("changes")
+    else:
+        return
+    paths = []
+    for change in listed or []:
+        kind = change.get("kind")
+        paths += [change.get("path"), kind.get("move_path") if isinstance(kind, dict) else None]
+    changes[str(item_id)] = [path for path in paths if path]
+
+
+async def _answer(method: str, payload: dict[str, Any], request: Request,
+                  changes: dict[str, list[str]]) -> dict[str, Any]:
     """Answer a request from Codex. Only command and file-change approvals are supported."""
     if method == "item/commandExecution/requestApproval":
         call = Approval(payload.get("itemId", "command"), "shell",
                         {"command": payload.get("command") or "", "reason": payload.get("reason") or ""}, "exec")
     elif method == "item/fileChange/requestApproval":
-        call = Approval(payload.get("itemId", "change"), "apply_patch", {"reason": payload.get("reason") or ""}, "edit")
+        # Codex asks when a change leaves its sandbox, so this is seldom an edit inside the working folder.
+        item_id, root = payload.get("itemId", "change"), payload.get("grantRoot")
+        arguments = {"reason": payload.get("reason") or "", "paths": [*changes.get(item_id, []), *([root] if root else [])]}
+        risk = change_risk(arguments, ToolContext(cwd=request.cwd)) if changes.get(item_id) else "outside"
+        call = Approval(item_id, "apply_patch", arguments, risk)
     else:
         return {"error": {"code": -32601, "message": f"Jarvis does not support {method}"}}
     allowed = request.approve is not None and await request.approve(call)

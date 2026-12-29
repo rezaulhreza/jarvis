@@ -14,7 +14,7 @@ from click.testing import CliRunner
 from jarvis.runtime import local_voice, media
 
 from . import test_local_voice as base
-from .test_local_voice import archive_bytes, fake_items, install_fake_models, mock_client
+from .test_local_voice import fake_items, install_fake_models, mock_client
 
 client, engine = base.client, base.engine  # the same fixtures
 
@@ -185,13 +185,13 @@ def test_a_partial_file_that_the_server_cannot_continue_starts_again(services):
 
 
 def test_cancel_keeps_the_partial_file(services):
-    data = archive_bytes({"top/a.onnx": b"weights", "top/tokens.txt": b"t"})
+    data = b"weights"
     model, _ = fake_items(data, b"")
     stop = threading.Event()
     stop.set()
     with pytest.raises(local_voice.Cancelled):
         local_voice.download([model], client=mock_client({model.url: data}), cancel=stop)
-    assert not (local_voice.root() / "model").exists()
+    assert not (local_voice.root() / model.target).exists()
 
 
 # --- unload, disable, re-install ------------------------------------------------------

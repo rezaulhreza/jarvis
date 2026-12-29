@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import io
-import tarfile
+import re
 import wave
 
 import httpx
@@ -38,11 +38,10 @@ class FakeEngine:
 
 def install_fake_models() -> None:
     """Put empty model files where the real ones go, so Jarvis sees the built-in voice as installed."""
-    for item in (local_voice.STT, local_voice.TTS):
-        folder = local_voice.root() / item.target
-        folder.mkdir(parents=True, exist_ok=True)
-        for name in item.keep:
-            (folder / name).write_bytes(b"model")
+    for item in local_voice.catalog():
+        path = local_voice.root() / item.target
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"model")
 
 
 @pytest.fixture
@@ -210,20 +209,9 @@ def test_spoken_answers_play_each_sentence_in_order():
 # --- downloads -----------------------------------------------------------------------------
 
 
-def archive_bytes(files: dict[str, bytes]) -> bytes:
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:bz2") as tar:
-        for name, data in files.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
-    return buffer.getvalue()
-
-
-def fake_items(data: bytes, wav: bytes, bad: bool = False):
-    sha = hashlib.sha256(data).hexdigest()
-    model = local_voice.Download("Model", "https://example.test/model.tar.bz2", "0" * 64 if bad else sha, len(data),
-                                 "model", ("a.onnx", "tokens.txt"))
+def fake_items(weights: bytes, wav: bytes, bad: bool = False):
+    sha = hashlib.sha256(weights).hexdigest()
+    model = local_voice.Download("Model", "https://example.test/a.onnx", "0" * 64 if bad else sha, len(weights), "model/a.onnx")
     voice = local_voice.Download("Voice", "https://example.test/voice.wav", hashlib.sha256(wav).hexdigest(), len(wav),
                                  "voices/one.wav")
     return model, voice
@@ -239,23 +227,31 @@ def mock_client(routes: dict[str, bytes]) -> httpx.Client:
     return httpx.Client(transport=mock_transport(routes))
 
 
-def test_download_checks_and_unpacks_only_the_named_files(services):
-    data = archive_bytes({"top/a.onnx": b"weights", "top/tokens.txt": b"t", "top/test_wavs/x.wav": b"no",
-                          "../evil.txt": b"no", "top/extra.bin": b"no"})
+def test_download_checks_each_file_and_puts_it_in_its_place(services):
     wav = local_voice.wav_bytes(b"\x00\x00", 24000)
-    model, voice = fake_items(data, wav)
+    model, voice = fake_items(b"weights", wav)
+    folder = local_voice.root()
+    folder.mkdir(parents=True)
+    (folder / ".partial-of-an-older-jarvis").write_bytes(b"old")
     seen = []
     local_voice.download([model, voice], lambda item, done: seen.append((item.label, done)),
-                         client=mock_client({model.url: data, voice.url: wav}))
-    folder = local_voice.root()
-    assert sorted(path.name for path in (folder / "model").iterdir()) == ["a.onnx", "tokens.txt"]
-    assert (folder / "voices" / "one.wav").read_bytes() == wav
-    assert not (folder.parent / "evil.txt").exists() and seen[-1] == ("Voice", len(wav))
+                         client=mock_client({model.url: b"weights", voice.url: wav}))
+    assert (folder / "model" / "a.onnx").read_bytes() == b"weights"
+    assert (folder / "voices" / "one.wav").read_bytes() == wav and seen[-1] == ("Voice", len(wav))
     assert not [path for path in folder.iterdir() if path.name.startswith(".")]  # no temporary files left
 
 
+def test_every_voice_file_is_pinned_to_a_commit():
+    """A URL that follows a branch or a release breaks the checksum when the model gets a new version."""
+    for item in local_voice.catalog():
+        assert re.fullmatch(r"https://huggingface\.co/[\w.-]+/[\w.-]+/resolve/[0-9a-f]{40}/[\w.-]+", item.url)
+        assert re.fullmatch(r"[0-9a-f]{64}", item.sha256) and item.size > 0
+    targets = [item.target for item in local_voice.catalog()]
+    assert len(set(targets)) == len(targets)
+
+
 def test_a_download_deletes_the_models_of_the_old_voice(services):
-    data = archive_bytes({"top/a.onnx": b"weights", "top/tokens.txt": b"t"})
+    data = b"weights"
     model, _ = fake_items(data, b"")
     for name in ("moonshine-base-en-2026-02-27", "pocket-tts-int8-2026-01-26", "voices"):
         (local_voice.root() / name).mkdir(parents=True)
@@ -265,18 +261,18 @@ def test_a_download_deletes_the_models_of_the_old_voice(services):
 
 
 def test_a_checksum_mismatch_deletes_the_download(services):
-    data = archive_bytes({"top/a.onnx": b"weights", "top/tokens.txt": b"t"})
+    data = b"weights"
     model, _ = fake_items(data, b"", bad=True)
     with pytest.raises(local_voice.VoiceError, match="checksum"):
         local_voice.download([model], client=mock_client({model.url: data}))
     folder = local_voice.root()
-    assert not (folder / "model").exists() and not [p for p in folder.iterdir() if p.name.startswith(".")]
+    assert not (folder / model.target).exists() and not [p for p in folder.iterdir() if p.name.startswith(".")]
 
 
 def test_setup_command_asks_downloads_and_tests(services, monkeypatch):
     from jarvis import cli
 
-    data = archive_bytes({"top/a.onnx": b"weights", "top/tokens.txt": b"t"})
+    data = b"weights"
     wav = local_voice.wav_bytes(b"\x00\x00", 24000)
     model, voice = fake_items(data, wav)
     monkeypatch.setattr(local_voice, "catalog", lambda: [model, voice])

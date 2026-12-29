@@ -1135,8 +1135,9 @@ def _install_voice(yes: bool) -> None:
     if todo:
         total = local_voice.download_size(todo)
         click.echo(f"Jarvis will download these files into {local_voice.root()}:")
-        for item in todo:
-            click.echo(f"  {item.label:<34} {_megabytes(item.size):>7}")
+        for label in dict.fromkeys(item.label for item in todo):
+            size = local_voice.download_size(item for item in todo if item.label == label)
+            click.echo(f"  {label:<38} {_megabytes(size):>7}")
         click.echo(f"That is {_megabytes(total)} in all. Everything runs on this computer after the download.")
         if not yes and not click.confirm("Download them now?", default=True):
             click.echo("Nothing was downloaded.")

@@ -1,6 +1,6 @@
 """The built-in voice: speech-to-text and text-to-speech on this computer.
 
-``jarvis voice setup`` downloads two models from the sherpa-onnx releases on GitHub into
+``jarvis voice setup`` downloads the sherpa-onnx versions of two models from Hugging Face into
 ``<data dir>/voice/``: NVIDIA's Parakeet TDT 0.6B v3 for speech-to-text (25 European
 languages, CC-BY-4.0) and Kokoro v1.0 for speech (Apache 2.0), with its English voices.
 sherpa-onnx runs both on the CPU. The engines load on first use and stay in memory until
@@ -26,8 +26,6 @@ import os
 import re
 import shutil
 import struct
-import tarfile
-import tempfile
 import threading
 import time
 import uuid
@@ -49,7 +47,6 @@ OFF_MESSAGE = "The built-in voice is off. Run: jarvis voice enable"
 BUSY_MESSAGE = "Another Jarvis is already downloading the voice. Wait for it to finish."
 SKIP_VARIABLE = "JARVIS_NO_VOICE_DOWNLOAD"  # set it to stop the automatic download, whatever the settings say
 WATCH_SECONDS = 2.0  # how often a loaded engine looks for an unload request from another process
-_RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 
 
 class VoiceError(Exception):
@@ -65,33 +62,47 @@ class Cancelled(VoiceError):
 
 @dataclass(frozen=True)
 class Download:
-    """One file from the model's official location, pinned by name and checksum."""
+    """One file, pinned by its commit and its checksum."""
 
     label: str
     url: str
     sha256: str
     size: int
-    target: str  # a folder (for an archive) or a file under <data dir>/voice/
-    keep: tuple[str, ...] = ()  # for an archive: the files to keep from its top folder
-
-    @property
-    def archive(self) -> bool:
-        return self.url.endswith(".tar.bz2")
+    target: str  # its place under <data dir>/voice/
 
 
-STT = Download(
-    "Parakeet TDT 0.6B v3 (speech-to-text)",
-    f"{_RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-    "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9", 487211443,
-    "parakeet-tdt-0.6b-v3-int8", ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt",
-                                  "LICENSE", "README.md"))
+@dataclass(frozen=True)
+class Model:
+    target: str  # its folder under <data dir>/voice/
+    files: tuple[Download, ...]
 
-TTS = Download(
-    "Kokoro v1.0 (text-to-speech)",
-    f"{_RELEASES}/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2",
-    "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653", 132353410,
-    "kokoro-int8-multi-lang-v1_0", ("model.int8.onnx", "voices.bin", "tokens.txt", "lexicon-gb-en.txt",
-                                    "lexicon-us-en.txt", "LICENSE", "README.md"))
+
+def _model(label: str, target: str, repository: str, commit: str, files: dict[str, tuple[int, str]]) -> Model:
+    """A model on Hugging Face. The URL names a commit, so a new version of the model cannot change the files."""
+    base = f"https://huggingface.co/{repository}/resolve/{commit}"
+    return Model(target, tuple(Download(label, f"{base}/{name}", sha256, size, f"{target}/{name}")
+                               for name, (size, sha256) in files.items()))
+
+
+STT = _model(
+    "Parakeet TDT 0.6B v3 (speech-to-text)", "parakeet-tdt-0.6b-v3-int8",
+    "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "ed5d745623472f97cfc2e6c2916ee248798fc5a8", {
+        "encoder.int8.onnx": (652282294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
+        "decoder.int8.onnx": (11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+        "joiner.int8.onnx": (6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+        "tokens.txt": (93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+        "README.md": (4905, "701a3375e3fe77308d280c673d34146162d2f1602b44f97d99086e3f537a1119")})
+
+TTS = _model(
+    "Kokoro v1.0 (text-to-speech)", "kokoro-int8-multi-lang-v1_0",
+    "csukuangfj/kokoro-int8-multi-lang-v1_0", "57adb37fc0e8d4bd430cfc1b8f8c2294945b9af2", {
+        "model.int8.onnx": (114202993, "75635ea3b85a32d00094dcdd61a258aba87c160f7c264c304a7b3ae9d734195e"),
+        "voices.bin": (28200960, "1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29"),
+        "tokens.txt": (687, "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425"),
+        "lexicon-gb-en.txt": (6366635, "c4cbb37316f62210dff52718a7afcaae24f50c032cc75ab47ae67b831d1049e7"),
+        "lexicon-us-en.txt": (5956885, "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14"),
+        "LICENSE": (11358, "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
+        "README.md": (730, "87359cd32dfdff6dfeb16633b5a116aee3b9ac69dec3302378270a2cab9885b1")})
 
 # The English voices of Kokoro v1.0, by their speaker number in voices.bin. The first letter is
 # the accent (a American, b British) and the second is f for a woman, m for a man.
@@ -110,14 +121,11 @@ def root() -> Path:
 
 
 def catalog() -> list[Download]:
-    return [STT, TTS]
+    return [*STT.files, *TTS.files]
 
 
 def _present(item: Download) -> bool:
-    path = root() / item.target
-    if item.archive:
-        return all((path / name).is_file() for name in item.keep if name not in ("LICENSE", "README.md"))
-    return path.is_file()
+    return (root() / item.target).is_file()
 
 
 def missing() -> list[Download]:
@@ -132,7 +140,7 @@ def engine_installed() -> bool:
 
 def installed(what: str) -> bool:
     """The model files for ``stt`` or ``tts`` are on disk."""
-    return _present(STT if what == "stt" else TTS)
+    return all(map(_present, (STT if what == "stt" else TTS).files))
 
 
 def ready(what: str) -> bool:
@@ -146,7 +154,7 @@ def require_engine() -> None:
 
 
 def voices() -> list[str]:
-    return list(VOICES) if _present(TTS) else []
+    return list(VOICES) if installed("tts") else []
 
 
 def pick_voice(name: Any) -> str:
@@ -231,7 +239,7 @@ def partial_size(item: Download) -> int:
 
 def download(items: Iterable[Download] | None = None, progress: Progress | None = None, client: Any = None,
              cancel: threading.Event | None = None) -> list[Path]:
-    """Download, check and unpack each item. A file whose checksum does not match is deleted.
+    """Download and check each item. A file whose checksum does not match is deleted.
 
     A download that stops (no network, ``cancel``, a closed program) continues where it stopped.
     """
@@ -242,11 +250,16 @@ def download(items: Iterable[Download] | None = None, progress: Progress | None 
         folder.mkdir(parents=True, exist_ok=True)
         for leftover in [*folder.glob(".unpack-*"), *(folder / name for name in _OLD_TARGETS)]:
             shutil.rmtree(leftover, ignore_errors=True)
+        wanted = list(items if items is not None else missing())
+        resumable = {partial_path(item) for item in [*wanted, *catalog()]}
+        for leftover in folder.glob(".partial-*"):  # an unfinished file that this version of Jarvis does not use
+            if leftover not in resumable:
+                leftover.unlink(missing_ok=True)
         own = client is None
         client = client or httpx.Client(timeout=httpx.Timeout(60, connect=15), follow_redirects=True)
         done: list[Path] = []
         try:
-            for item in list(items if items is not None else missing()):
+            for item in wanted:
                 done.append(_fetch(client, item, folder, progress, cancel))
         finally:
             if own:
@@ -268,13 +281,7 @@ def _fetch(client: Any, item: Download, folder: Path, progress: Progress | None,
             partial.unlink(missing_ok=True)
             raise VoiceError(f"The download of {item.label} does not match its checksum, so Jarvis deleted it. "
                              "Try again. If it fails again, the file changed at its source and Jarvis needs an update.")
-        if item.archive:
-            try:
-                _unpack(partial, target, item.keep)
-            finally:
-                partial.unlink(missing_ok=True)
-        else:
-            partial.replace(target)
+        partial.replace(target)
     except httpx.HTTPError as exc:
         raise VoiceError(f"The download of {item.label} failed: {exc.__class__.__name__}. Check your connection. "
                          "The next try continues where this one stopped.") from exc
@@ -325,31 +332,6 @@ def _receive(client: Any, item: Download, partial: Path, progress: Progress | No
                         progress(item, received)
         return digest.hexdigest()
     raise VoiceError(f"The download of {item.label} failed. Try again later.")
-
-
-def _unpack(archive: Path, target: Path, keep: tuple[str, ...]) -> None:
-    """Take only the named files from the archive's top folder. Nothing else is written."""
-    staging = Path(tempfile.mkdtemp(dir=target.parent, prefix=".unpack-"))
-    try:
-        with tarfile.open(archive, "r:bz2") as tar:
-            for member in tar.getmembers():
-                parts = Path(member.name).parts
-                if len(parts) != 2 or parts[1] not in keep or not member.isfile():
-                    continue
-                source = tar.extractfile(member)
-                if source is None:
-                    continue
-                with source, open(staging / parts[1], "wb") as out:
-                    shutil.copyfileobj(source, out)
-        absent = [name for name in keep if not (staging / name).is_file() and name not in ("LICENSE", "README.md")]
-        if absent:
-            raise VoiceError(f"The download is missing {', '.join(absent)}. Jarvis needs an update.")
-        if target.exists():
-            shutil.rmtree(target)
-        staging.replace(target)
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging)
 
 
 def _write_manifest(folder: Path) -> None:
@@ -753,7 +735,7 @@ class SherpaEngine:
         self._check_on()
         with self._lock:
             if self._stt is None:
-                if not _present(STT):
+                if not installed("stt"):
                     raise VoiceError(not_ready_message("stt"))
                 _, sherpa = self._imports()
                 path = self.folder / STT.target
@@ -769,7 +751,7 @@ class SherpaEngine:
         self._check_on()
         with self._lock:
             if self._tts is None:
-                if not _present(TTS):
+                if not installed("tts"):
                     raise VoiceError(not_ready_message("tts"))
                 _, sherpa = self._imports()
                 path = self.folder / TTS.target

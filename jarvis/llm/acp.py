@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
-from ..runtime.tools import child_env, find_program, own_group, stop_process
+from ..runtime.tools import ToolContext, change_risk, changed_paths, child_env, find_program, own_group, stop_process
 from . import types as ev
 from .base import Provider
 from .convert import images, picture, transcript, user_text
@@ -34,7 +34,8 @@ _VERSION = "1.0.0"
 _READ_LIMIT = 16 * 1024 * 1024  # one line can carry a whole file diff
 _AUTH_REQUIRED = -32000
 _METHOD_NOT_FOUND = -32601
-# ToolKind -> Jarvis risk. Edits run in auto mode; a delete, a command, "other" or no kind asks first.
+# ToolKind -> Jarvis risk. Edits inside the working folder run in auto mode (see _change); a delete, a command, "other"
+# or no kind asks first.
 _RISK = {"read": "safe", "search": "safe", "think": "safe", "fetch": "safe",
          "edit": "edit", "move": "edit", "delete": "exec", "execute": "exec", "other": "connector"}
 _STOP = {"end_turn": "end", "max_tokens": "max_tokens", "refusal": "refusal"}
@@ -509,6 +510,7 @@ class _Turn:
             return []
         events = self._announce(update)
         tool = self.tools[tool_id]
+        tool["paths"].update(_named_files(update))
         if tool["done"]:
             return events
         if update.get("kind"):
@@ -550,7 +552,7 @@ class _Turn:
             name = own
             self.host.announce(own, arguments, tool_id)
         self.tools[tool_id] = {"name": name, "kind": update.get("kind") or "other", "text": "", "done": False, "images": [],
-                               "own": bool(own)}
+                               "own": bool(own), "paths": set(_named_files(update))}
         return [ev.tool_start(tool_id, name, "provider"),
                 ev.tool_call(tool_id, name, arguments, origin="provider", kind=update.get("kind") or "other",
                              title=title)]
@@ -592,7 +594,11 @@ class _Turn:
                 return {"id": message["id"], "result": {"outcome": {"outcome": "selected", "optionId": choice}}}
         raw = call.get("rawInput")
         arguments = raw if isinstance(raw, dict) else {}
-        approval = Approval(tool_id, tool["name"], arguments, _RISK.get(str(kind), "exec"), str(call.get("title") or ""))
+        risk = _RISK.get(str(kind), "exec")
+        if risk == "edit":
+            tool["paths"].update(_named_files(call))
+            arguments, risk = _change(arguments, sorted(tool["paths"]), str(kind), self.request.cwd)
+        approval = Approval(tool_id, tool["name"], arguments, risk, str(call.get("title") or ""))
         self.pending_permission = message["id"]
         allowed = self.request.approve is not None and await self.request.approve(approval)
         self.pending_permission = None
@@ -788,6 +794,21 @@ def _tool_text(update: dict[str, Any]) -> str | None:
         elif item.get("type") == "terminal":
             parts.append(f"[terminal {item.get('terminalId', '')}]")
     return "\n".join(part for part in parts if part)
+
+
+def _named_files(update: dict[str, Any]) -> list[str]:
+    """The files that the agent names for a tool call: its locations and its diffs."""
+    diffs = [item for item in update.get("content") or [] if isinstance(item, dict) and item.get("type") == "diff"]
+    return [str(item["path"]) for item in [*(update.get("locations") or []), *diffs]
+            if isinstance(item, dict) and item.get("path")]
+
+
+def _change(arguments: dict[str, Any], files: list[str], kind: str, cwd: str) -> tuple[dict[str, Any], str]:
+    """The arguments of a file change with all its files, and its risk. When the agent does not name the files, it asks."""
+    shown = {**arguments, "paths": sorted({*files, *changed_paths(arguments)})}
+    if not files or (kind == "move" and len(files) < 2):
+        return shown, "outside"
+    return shown, change_risk(shown, ToolContext(cwd=cwd))
 
 
 def _short_json(value: Any) -> str:

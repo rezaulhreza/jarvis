@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.1
+
+### Security
+
+- With Claude, ChatGPT and ACP agents, Jarvis asks before a file change outside the working folder in auto mode. Before, those changes ran without a question. ([#16](https://github.com/rezaulhreza/jarvis/issues/16))
+- Jarvis always asks in auto mode before a change to a file that can control what runs, also inside the working folder: the settings of Jarvis, Claude Code, Codex and other agents, the files of git, and hidden files in your home folder such as `.zshrc`. "Always allow" covers only that one file.
+- Jarvis asks before it saves or deletes a skill.
+
+### Fixed
+
+- The built-in voice downloads again. The two models changed at their old address, so every new download failed its check. Jarvis now takes them from fixed versions on Hugging Face. The download is about 825 MB instead of 620 MB. A voice that is already installed stays as it is. ([#15](https://github.com/rezaulhreza/jarvis/issues/15))
+
 ## 1.4.0
 
 ### New

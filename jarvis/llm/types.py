@@ -162,7 +162,7 @@ class Approval:
     id: str
     name: str
     input: dict[str, Any]
-    risk: str  # safe | edit | exec
+    risk: str  # safe | edit | outside | guarded | exec | connector
     title: str = ""
 
 
