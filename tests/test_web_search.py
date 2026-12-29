@@ -1,8 +1,10 @@
-"""Web search through Tavily. No request leaves the test."""
+"""Web search through Tavily and the built-in search. No request leaves the test."""
 
 from __future__ import annotations
 
 import json
+import sys
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -79,6 +81,37 @@ async def test_when_tavily_fails_another_search_answers_and_says_why(web, reply,
     result = await search({"tavily_api_key": "tvly-test", "firecrawl_url": "https://firecrawl.test"})
     assert result.output.startswith(f"{reason} Jarvis used another search instead.\n\n1. Other")
     assert "tvly-test" not in result.output and not result.is_error and result.meta == {"via": "firecrawl"}
+
+
+@pytest.mark.parametrize(("empty", "tries", "error"), [(0, 1, False), (2, 3, False), (9, 3, True)])
+async def test_the_built_in_search_tries_again_when_the_engines_send_nothing(web, monkeypatch, empty, tries, error):
+    asked = []
+
+    class DDGS:
+        def text(self, query, max_results):
+            asked.append(query)
+            if len(asked) <= empty:
+                raise RuntimeError("No results found.")
+            return [{"title": "Gate", "href": "https://example.com", "body": "Open."}]
+
+    monkeypatch.setitem(sys.modules, "ddgs", SimpleNamespace(DDGS=DDGS))
+    result = await web[0]({})
+    assert len(asked) == tries and result.is_error is error
+    assert result.output == ("The search failed: No results found." if error else "1. Gate\n   https://example.com\n   Open.")
+
+
+async def test_a_slow_built_in_search_ends_with_its_own_error(web, monkeypatch):
+    asked = []
+
+    class DDGS:
+        def text(self, query, max_results):
+            asked.append(query)
+            raise RuntimeError("the engines are slow")
+
+    monkeypatch.setitem(sys.modules, "ddgs", SimpleNamespace(DDGS=DDGS))
+    monkeypatch.setattr(tools, "_SEARCH_RETRY_SECONDS", -1)  # the first try took all the time there is
+    result = await web[0]({})
+    assert len(asked) == 1 and result.is_error and result.output == "The search failed: the engines are slow"
 
 
 def test_the_settings_page_never_gets_a_saved_key_back(services, tmp_path):

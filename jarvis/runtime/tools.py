@@ -18,6 +18,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
@@ -28,6 +29,8 @@ from urllib.parse import urlparse
 import httpx
 
 MAX_OUTPUT = 40_000
+_SEARCH_TRIES = 3
+_SEARCH_RETRY_SECONDS = 8  # no new try after this, so a slow search still ends with its own error
 _TAVILY_URL = "https://api.tavily.com/search"
 _TAVILY_ERRORS = {401: "Tavily refused the API key.", 429: "Tavily is getting too many requests.",
                   432: "The Tavily key or plan reached its limit.", 433: "The Tavily pay-as-you-go limit is reached."}
@@ -544,8 +547,19 @@ async def _web_search(arguments: dict[str, Any], context: ToolContext, web: WebC
         from ddgs import DDGS
     except ImportError:
         return ToolResult("Web search needs a back end: set SEARXNG_URL, or install ddgs (pip install ddgs).", True)
+
+    def built_in() -> list[dict[str, Any]]:
+        started = time.monotonic()
+        for left in range(_SEARCH_TRIES - 1, -1, -1):
+            try:
+                return list(DDGS().text(query, max_results=count))
+            except Exception:  # the engines often send nothing the first time, and each try picks them in a new order
+                if not left or time.monotonic() - started > _SEARCH_RETRY_SECONDS:
+                    raise
+        return []
+
     try:
-        rows = await asyncio.wait_for(asyncio.to_thread(lambda: list(DDGS().text(query, max_results=count))), 25)
+        rows = await asyncio.wait_for(asyncio.to_thread(built_in), 25)
     except asyncio.TimeoutError:
         return ToolResult("The search took too long. Try again.", True)
     except Exception as exc:  # the search library raises many types
